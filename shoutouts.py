@@ -30,6 +30,7 @@ import shutil
 import signal
 import struct
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -53,6 +54,10 @@ SEQ_DIR = os.path.join(MEDIA, "sequences")
 PLAYLIST_DIR = os.path.join(MEDIA, "playlists")
 FPP_API = os.environ.get("SHOUTOUTS_FPP_API", "http://127.0.0.1/api")
 EL_API = os.environ.get("SHOUTOUTS_EL_API", "https://api.elevenlabs.io")
+TG_API = os.environ.get("SHOUTOUTS_TG_API", "https://api.telegram.org")
+TG_TOKEN_FILE = os.path.join(DATA, "telegramToken")
+TG_STATE_FILE = os.path.join(DATA, "telegram.json")
+STATUS_LOCK = threading.Lock()   # status.json is written by more than one thread
 
 PLAYLIST = "Shout Outs"          # the playlist this plugin rewrites before each break
 PREFIX = "ShoutOut-"             # its files in FPP's music and sequences folders
@@ -100,6 +105,8 @@ DEFAULTS = {
     "everySongs": 1,
     "playlists": [],             # empty: any playlist
     "skipWords": "psa",          # not right after items with these words in their name
+    "tgChats": [],               # Telegram chats allowed to send shout-outs: [{id, name}]
+    "tgNotify": True,            # tell those chats when a shout-out plays
 }
 
 COLOR_KEYS = ("outline", "outline2", "eyes", "mouth")
@@ -175,7 +182,7 @@ def clean_config(new, old):
     for k, v in (new or {}).items():
         if k not in DEFAULTS:
             continue
-        if k in ("armed", "blink"):
+        if k in ("armed", "blink", "tgNotify"):
             cfg[k] = bool(v)
         elif k in ("voiceId", "voiceName", "modelId", "skipWords"):
             cfg[k] = str(v)[:200]
@@ -212,6 +219,14 @@ def clean_config(new, old):
             cfg[k] = colors
         elif k == "faces":
             cfg[k] = clean_faces(v)
+        elif k == "tgChats":
+            chats = []
+            for c in v if isinstance(v, list) else []:
+                try:
+                    chats.append({"id": int(c["id"]), "name": str(c.get("name", ""))[:100]})
+                except (KeyError, TypeError, ValueError):
+                    pass
+            cfg[k] = chats[:50]
     return cfg
 
 
@@ -269,11 +284,12 @@ def save_queue(q):
 def log(msg):
     line = time.strftime("%H:%M:%S ") + msg
     print(line, flush=True)
-    st = read_json(STATUS_FILE, {})
-    if not isinstance(st, dict):
-        st = {}
-    st["log"] = (st.get("log") or [])[-(LOG_KEEP - 1):] + [line]
-    write_json(STATUS_FILE, st)
+    with STATUS_LOCK:
+        st = read_json(STATUS_FILE, {})
+        if not isinstance(st, dict):
+            st = {}
+        st["log"] = (st.get("log") or [])[-(LOG_KEEP - 1):] + [line]
+        write_json(STATUS_FILE, st)
 
 
 def new_id():
@@ -1000,6 +1016,7 @@ class Player:
                                 if it["id"] == sid:
                                     it["state"] = "playing"
                                     log("Playing: %s" % short(it["text"]))
+                                    tg_notify(cfg, "\u25B6\uFE0F Playing now: " + it["text"])
             else:
                 if self.active:
                     self.finish_active(q, seq)
@@ -1131,6 +1148,10 @@ class Player:
                 log("Couldn't do that: %s" % e)
 
     def publish(self, cfg, st):
+        with STATUS_LOCK:
+            self._publish(cfg, st)
+
+    def _publish(self, cfg, st):
         s = read_json(STATUS_FILE, {})
         if not isinstance(s, dict):
             s = {}
@@ -1152,6 +1173,7 @@ class Player:
             f.write(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stop", True))
         log("Shout Outs started.")
+        threading.Thread(target=TelegramBot().run, name="telegram", daemon=True).start()
         with locked():
             q = load_queue()
             for it in q["queue"]:
@@ -1176,7 +1198,395 @@ def short(text, n=50):
 
 
 # --------------------------------------------------------------------------
+# Telegram: queue shout-outs from a phone. The bot is polled from here
+# (getUpdates), so nothing on the player's network has to be opened up. Only
+# chats paired with a one-time code from the plugin page can use it, since
+# every shout-out spends ElevenLabs characters.
+
+TG_PAIR_FILE = os.path.join(DATA, "telegramPair.json")
+TG_HELP = ("Send me any message and I'll queue it as a shout-out: the singing faces say it "
+           "in the next gap between songs.\n\n"
+           "/queue  what's waiting\n"
+           "/status  what the show is doing\n"
+           "/on  play shout-outs between songs\n"
+           "/off  stop playing them (they stay queued)\n"
+           "/voices  pick the voice\n"
+           "/help  this list")
+TG_COMMANDS = [
+    {"command": "queue", "description": "What's waiting to play"},
+    {"command": "status", "description": "What the show is doing"},
+    {"command": "on", "description": "Play shout-outs between songs"},
+    {"command": "off", "description": "Stop playing them (they stay queued)"},
+    {"command": "voices", "description": "Pick the voice"},
+    {"command": "help", "description": "How this works"},
+]
+
+
+class TgError(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def read_tg_token():
+    try:
+        with open(TG_TOKEN_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def tg_call(token, method, payload=None, timeout=15):
+    req = urllib.request.Request("%s/bot%s/%s" % (TG_API, token, method),
+                                 data=json.dumps(payload or {}).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            answer = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            text = json.loads(e.read().decode("utf-8")).get("description", "")
+        except Exception:
+            text = ""
+        raise TgError(e.code, text or "HTTP %d" % e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise TgError(0, "Couldn't reach Telegram (%s)" % getattr(e, "reason", e))
+    if not answer.get("ok"):
+        raise TgError(answer.get("error_code", 0), answer.get("description", "Telegram said no"))
+    return answer.get("result")
+
+
+def tg_token_id(token):
+    return hashlib.sha1(token.encode()).hexdigest()[:12]
+
+
+def tg_notify(cfg, text):
+    """Message every paired chat, off the show's thread so it never holds it up."""
+    token = read_tg_token()
+    if not (token and cfg.get("tgNotify") and cfg.get("tgChats")):
+        return
+
+    def send():
+        for c in cfg["tgChats"]:
+            with contextlib.suppress(Exception):
+                tg_call(token, "sendMessage", {"chat_id": c["id"], "text": text})
+    threading.Thread(target=send, daemon=True).start()
+
+
+def tg_chat_name(chat):
+    name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x)
+    if not name and chat.get("username"):
+        name = "@" + chat["username"]
+    return name or str(chat.get("id"))
+
+
+class TelegramBot:
+    def __init__(self):
+        self.token = None
+        self.voice_names = {}
+
+    # -- plumbing --
+    def state(self):
+        st = read_json(TG_STATE_FILE, {})
+        return st if isinstance(st, dict) else {}
+
+    def save_state(self, **changes):
+        st = self.state()
+        st.update(changes)
+        write_json(TG_STATE_FILE, st)
+
+    def set_error(self, text):
+        if self.state().get("error") != text:
+            self.save_state(error=text)
+            if text:
+                log("Telegram: " + text)
+
+    def send(self, cid, text, keyboard=None, reply_to=None):
+        payload = {"chat_id": cid, "text": text, "disable_web_page_preview": True}
+        if keyboard is not None:
+            payload["reply_markup"] = {"inline_keyboard": keyboard}
+        if reply_to:
+            payload["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
+        return (tg_call(self.token, "sendMessage", payload) or {}).get("message_id")
+
+    def edit(self, cid, mid, text, keyboard=None):
+        payload = {"chat_id": cid, "message_id": mid, "text": text, "disable_web_page_preview": True,
+                   "reply_markup": {"inline_keyboard": keyboard or []}}
+        with contextlib.suppress(TgError):
+            tg_call(self.token, "editMessageText", payload)
+
+    def run(self):
+        wait = 0
+        while True:
+            token = read_tg_token()
+            if not token:
+                self.token = None
+                time.sleep(3)
+                continue
+            try:
+                if token != self.token:
+                    self.start(token)
+                st = self.state()
+                updates = tg_call(token, "getUpdates", {
+                    "offset": st.get("offset", 0), "timeout": 20,
+                    "allowed_updates": ["message", "callback_query"]}, timeout=35)
+                for u in updates or []:
+                    self.save_state(offset=u["update_id"] + 1)
+                    try:
+                        self.handle(u)
+                    except Exception as e:
+                        log("Telegram: couldn't handle a message: %r" % e)
+                self.set_error(None)
+                wait = 0
+            except TgError as e:
+                if e.code in (401, 404):
+                    why = "Telegram didn't accept the bot token. Paste it again from @BotFather."
+                elif e.code == 409:
+                    why = ("Something else is reading this bot's messages (another program or plugin using "
+                           "the same bot). Make a separate bot for Shout Outs with @BotFather.")
+                else:
+                    why = str(e)
+                self.set_error(why)
+                self.token = None if e.code in (401, 404) else self.token
+                wait = min(60, wait * 2 or 5)
+                time.sleep(wait)
+            except Exception as e:
+                log("Telegram: %r" % e)
+                time.sleep(10)
+
+    def start(self, token):
+        me = tg_call(token, "getMe")
+        self.token = token
+        st = self.state()
+        if st.get("tokenId") != tg_token_id(token):
+            st = {"tokenId": tg_token_id(token), "offset": 0}
+        st.update(bot=me.get("username"), botName=me.get("first_name"), error=None)
+        write_json(TG_STATE_FILE, st)
+        with contextlib.suppress(TgError):
+            tg_call(token, "setMyCommands", {"commands": TG_COMMANDS})
+        log("Telegram: @%s is listening for shout-outs." % me.get("username"))
+
+    # -- messages --
+    def handle(self, u):
+        if "callback_query" in u:
+            return self.button(u["callback_query"])
+        m = u.get("message") or {}
+        chat = m.get("chat") or {}
+        cid = chat.get("id")
+        if cid is None:
+            return
+        text = (m.get("text") or "").strip()
+        cfg = load_config()
+        paired = any(c["id"] == cid for c in cfg["tgChats"])
+        first = text.split()[0] if text else ""
+        word = first.split("@")[0].lower()
+        args = text[len(first):].strip()
+        code = args if word == "/start" else (text if re.fullmatch(r"\d{6}", text) else "")
+        if code and not paired:
+            return self.pair(cid, chat, code)
+        if not paired:
+            self.send(cid, "Hi! I take shout-outs for a light show, but only from its owner. If that's you, "
+                           "open Shout Outs in FPP, go to Telegram, press \"Pair a chat\" and send me the code it shows.")
+            return
+        if not text:
+            self.send(cid, "Send me the shout-out as a text message.")
+        elif word in ("/start", "/help"):
+            self.send(cid, TG_HELP)
+        elif word == "/queue":
+            self.queue(cid)
+        elif word == "/status":
+            self.status(cid)
+        elif word in ("/on", "/off"):
+            api("saveConfig", {"config": {"armed": word == "/on"}})
+            self.send(cid, "Shout-outs are ON: they play in the gaps between songs." if word == "/on"
+                      else "Shout-outs are OFF. Queued ones wait (Play now still works).")
+        elif word == "/voices":
+            self.voices(cid)
+        elif word.startswith("/"):
+            self.send(cid, "I don't know that one.\n\n" + TG_HELP)
+        else:
+            self.shoutout(cid, text, m.get("message_id"))
+
+    def pair(self, cid, chat, code):
+        with locked():
+            p = read_json(TG_PAIR_FILE, {})
+            good = isinstance(p, dict) and p.get("code") == code and p.get("expires", 0) > time.time()
+            if good:
+                with contextlib.suppress(OSError):
+                    os.remove(TG_PAIR_FILE)
+                cfg = load_config()
+                chats = [c for c in cfg["tgChats"] if c["id"] != cid] + [{"id": cid, "name": tg_chat_name(chat)}]
+                write_json(CONFIG_FILE, clean_config({"tgChats": chats}, cfg))
+            elif isinstance(p, dict) and p.get("code"):
+                p["tries"] = p.get("tries", 0) + 1
+                if p["tries"] >= 5:
+                    with contextlib.suppress(OSError):
+                        os.remove(TG_PAIR_FILE)
+                else:
+                    write_json(TG_PAIR_FILE, p)
+        if good:
+            log("Telegram: paired with %s." % tg_chat_name(chat))
+            self.send(cid, "Paired! You can send shout-outs from this chat now.\n\n" + TG_HELP)
+        else:
+            self.send(cid, "That code isn't right or has run out. Make a new one on the Shout Outs page in FPP.")
+
+    @staticmethod
+    def item_keyboard(item):
+        sid = item["id"]
+        return [[{"text": "▶ Play now", "callback_data": "p:" + sid},
+                 {"text": "Release" if item.get("hold") else "Hold", "callback_data": "h:" + sid},
+                 {"text": "\U0001F5D1 Remove", "callback_data": "r:" + sid}]]
+
+    def shoutout(self, cid, text, reply_to):
+        mid = self.send(cid, "\U0001F399 Making the voice…", reply_to=reply_to)
+        try:
+            item = api("create", {"text": text})["item"]
+        except Problem as e:
+            self.edit(cid, mid, "⚠️ " + str(e))
+            return
+        q = load_queue()["queue"]
+        ahead = [i for i in q if i["id"] != item["id"] and i.get("state") in ("queued", "next") and not i.get("hold")]
+        where = "next up" if not ahead else "#%d in line" % (len(ahead) + 1)
+        note = "" if load_config()["armed"] else ("\n\nShout-outs are off, so it waits until you send /on "
+                                                  "(or press Play now).")
+        self.edit(cid, mid, "✅ Queued, %s (%s s):\n«%s»%s" % (where, item["seconds"], item["text"], note),
+                  self.item_keyboard(item))
+
+    def queue(self, cid):
+        q = load_queue()["queue"]
+        if not q:
+            self.send(cid, "Nothing queued. Send me a message to add one.")
+            return
+        names = {"queued": "waiting", "next": "plays after this song", "playing": "playing now", "failed": "problem"}
+        lines, rows = [], []
+        for n, it in enumerate(q[:10], 1):
+            state = "held" if it.get("hold") and it.get("state") == "queued" else names.get(it.get("state"), it.get("state"))
+            lines.append("%d. «%s» (%s)" % (n, short(it["text"], 80), state))
+            rows.append([{"text": "▶ %d" % n, "callback_data": "p:" + it["id"]},
+                         {"text": ("Release %d" if it.get("hold") else "Hold %d") % n, "callback_data": "h:" + it["id"]},
+                         {"text": "\U0001F5D1 %d" % n, "callback_data": "r:" + it["id"]}])
+        more = "\n…and %d more" % (len(q) - 10) if len(q) > 10 else ""
+        self.send(cid, "Queue:\n" + "\n".join(lines) + more, rows)
+
+    def status(self, cid):
+        cfg = load_config()
+        st = read_json(STATUS_FILE, {})
+        p = (st or {}).get("player") or {}
+        q = load_queue()["queue"]
+        lines = ["Shout-outs are %s." % ("ON" if cfg["armed"] else "OFF")]
+        if not daemon_running() or not st.get("fpp", True):
+            lines.append("Can't see the player right now.")
+        elif p.get("status") in (None, "", "idle"):
+            lines.append("The show isn't playing.")
+        else:
+            now = p.get("song") or p.get("sequence") or "?"
+            lines.append("Playing: %s (%s s left), playlist %s." % (re.sub(r"\.[A-Za-z0-9]{2,4}$", "", now),
+                                                                  p.get("remaining", "?"), p.get("playlist") or "?"))
+        waiting = [i for i in q if i.get("state") in ("queued", "next") and not i.get("hold")]
+        lines.append("%d shout-out%s waiting%s." % (len(waiting), "" if len(waiting) == 1 else "s",
+                                                    (", next: «%s»" % short(waiting[0]["text"], 60)) if waiting else ""))
+        self.send(cid, "\n".join(lines))
+
+    def voices(self, cid):
+        try:
+            vs = el_voices(read_key())
+        except Problem as e:
+            self.send(cid, "⚠️ " + str(e))
+            return
+        vs.sort(key=lambda v: v["name"] or "")
+        self.voice_names = {v["id"]: v["name"] for v in vs}
+        cur = load_config()["voiceId"]
+        buttons = [{"text": ("✓ " if v["id"] == cur else "") + v["name"], "callback_data": "v:" + v["id"]}
+                   for v in vs[:40] if len("v:" + v["id"]) <= 64]
+        rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+        self.send(cid, "Pick the voice for new shout-outs:", rows)
+
+    def button(self, cq):
+        msg = cq.get("message") or {}
+        cid = (msg.get("chat") or {}).get("id")
+        data = cq.get("data") or ""
+        what, _, arg = data.partition(":")
+        answer, alert = "", False
+        cfg = load_config()
+        if not any(c["id"] == cid for c in cfg["tgChats"]):
+            answer, alert = "This chat isn't paired any more.", True
+        else:
+            try:
+                answer = self.act(what, arg, cid, msg)
+            except Problem as e:
+                answer, alert = str(e), True
+        with contextlib.suppress(TgError):
+            tg_call(self.token, "answerCallbackQuery",
+                    {"callback_query_id": cq.get("id"), "text": answer[:190], "show_alert": alert})
+
+    def act(self, what, sid, cid, msg):
+        mid = msg.get("message_id")
+        if what == "v":
+            name = self.voice_names.get(sid) or sid
+            api("saveConfig", {"config": {"voiceId": sid, "voiceName": name}})
+            kb = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+            for row in kb:
+                for b in row:
+                    b["text"] = b["text"].replace("✓ ", "")
+                    if b.get("callback_data") == "v:" + sid:
+                        b["text"] = "✓ " + b["text"]
+            self.edit(cid, mid, "Voice for new shout-outs: %s" % name, kb)
+            return "Voice set to %s." % name
+        q = load_queue()
+        item = next((i for i in q["queue"] if i["id"] == sid), None)
+        if what == "p":
+            api("playNow", {"id": sid})
+            return "Playing it now. The song carries on afterwards."
+        if what == "h":
+            if not item:
+                raise Problem("That one isn't in the queue any more.")
+            api("hold", {"id": sid, "hold": not item.get("hold")})
+            item["hold"] = not item.get("hold")
+            self.refresh_buttons(cid, msg, item)
+            return "Held: it won't play until you release it." if item["hold"] else "Released: it plays at the next break."
+        if what == "r":
+            api("remove", {"id": sid})
+            self.refresh_buttons(cid, msg, None, sid)
+            return "Removed."
+        return ""
+
+    def refresh_buttons(self, cid, msg, item, removed=None):
+        """Bring a message's buttons up to date after Hold, Release or Remove."""
+        kb = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
+        text = msg.get("text") or ""
+        sid = item["id"] if item else removed
+        if len(kb) == 1 and any(b.get("callback_data", "").endswith(":" + sid) for b in kb[0]):
+            if item:
+                kb = self.item_keyboard(item)
+            else:
+                kb, text = [], text + "\n\n\U0001F5D1 Removed."
+        else:
+            new = []
+            for row in kb:
+                if any(b.get("callback_data", "").endswith(":" + sid) for b in row):
+                    if not item:
+                        continue
+                    for b in row:
+                        if b.get("callback_data", "").startswith("h:"):
+                            n = b["text"].split()[-1]
+                            b["text"] = ("Release %s" if item.get("hold") else "Hold %s") % n
+                new.append(row)
+            kb = new
+        self.edit(cid, msg.get("message_id"), text, kb)
+
+
+# --------------------------------------------------------------------------
 # Requests from the plugin page
+
+def tg_public():
+    st = read_json(TG_STATE_FILE, {})
+    st = st if isinstance(st, dict) else {}
+    p = read_json(TG_PAIR_FILE, {})
+    pair = p.get("code") if isinstance(p, dict) and p.get("expires", 0) > time.time() else None
+    return {"hasToken": bool(read_tg_token()), "bot": st.get("bot"), "botName": st.get("botName"),
+            "error": st.get("error"), "pair": pair,
+            "pairExpires": int(p.get("expires", 0)) if pair else None}
+
 
 def daemon_running():
     try:
@@ -1202,7 +1612,8 @@ def api(verb, body):
         return {"config": cfg, "hasKey": bool(read_key()), "running": daemon_running(),
                 "queue": [public_item(i) for i in q["queue"]],
                 "history": [public_item(i) for i in q["history"]],
-                "status": st if isinstance(st, dict) else {}, "playlist": PLAYLIST}
+                "status": st if isinstance(st, dict) else {}, "playlist": PLAYLIST,
+                "telegram": tg_public()}
     if verb == "saveConfig":
         with locked():
             cfg = clean_config(body.get("config") or {}, load_config())
@@ -1225,6 +1636,36 @@ def api(verb, body):
         with contextlib.suppress(OSError):
             os.remove(KEY_FILE)
         return {"hasKey": False}
+    if verb == "tgSaveToken":
+        token = str(body.get("token") or "").strip()
+        if not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", token):
+            raise Problem("That doesn't look like a bot token from @BotFather (numbers, a colon, then a long code).")
+        try:
+            me = tg_call(token, "getMe")
+        except TgError as e:
+            raise Problem("Telegram didn't accept that token." if e.code in (401, 404) else str(e))
+        os.makedirs(DATA, exist_ok=True)
+        old = os.umask(0o077)
+        try:
+            write_bytes(TG_TOKEN_FILE, token.encode())
+        finally:
+            os.umask(old)
+        os.chmod(TG_TOKEN_FILE, 0o600)
+        write_json(TG_STATE_FILE, {"tokenId": tg_token_id(token), "offset": 0, "bot": me.get("username"),
+                                   "botName": me.get("first_name")})
+        return {"bot": me.get("username")}
+    if verb == "tgDeleteToken":
+        for f in (TG_TOKEN_FILE, TG_STATE_FILE, TG_PAIR_FILE):
+            with contextlib.suppress(OSError):
+                os.remove(f)
+        return {}
+    if verb == "tgPair":
+        if not read_tg_token():
+            raise Problem("Save the bot's token first.")
+        code = "%06d" % random.SystemRandom().randrange(1000000)
+        with locked():
+            write_json(TG_PAIR_FILE, {"code": code, "expires": time.time() + 900, "tries": 0})
+        return {"code": code, "bot": read_json(TG_STATE_FILE, {}).get("bot")}
     if verb == "voices":
         return {"voices": el_voices(read_key())}
     if verb == "models":

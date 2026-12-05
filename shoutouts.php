@@ -219,6 +219,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
       <symbol id="i-mic" viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15M5.5 15h5" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
       <symbol id="i-tree" viewBox="0 0 16 16"><path d="M8 1L3 7h2.5L2 12h12l-3.5-5H13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 12v3" stroke="currentColor" stroke-width="1.2"/><circle cx="6.6" cy="8.3" r=".7" fill="currentColor"/><circle cx="9.4" cy="8.3" r=".7" fill="currentColor"/></symbol>
       <symbol id="i-calendar" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="12" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 6h13M4.5 1v3M11.5 1v3" stroke="currentColor" stroke-width="1.2"/><path d="M4.5 9h2M9.5 9h2M4.5 12h2" stroke="currentColor" stroke-width="1.2"/></symbol>
+      <symbol id="i-send" viewBox="0 0 16 16"><path d="M1.5 7.5L14.5 1.5 11 14.5 7.5 9.5zM7.5 9.5L14.5 1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
       <symbol id="i-list" viewBox="0 0 16 16"><path d="M5 3.5h10M5 8h10M5 12.5h10" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 3.5h1M1.5 8h1M1.5 12.5h1" stroke="currentColor" stroke-width="1.6"/></symbol>
       <symbol id="i-play" viewBox="0 0 16 16"><path d="M4 2.2v11.6L13.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
       <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 14V2.5M3 7.5l5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
@@ -252,6 +253,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         <button type="button" class="w-navitem" data-page="voice"><svg><use href="#i-mic"/></svg>Voice</button>
         <button type="button" class="w-navitem" data-page="faces"><svg><use href="#i-tree"/></svg>Singing faces</button>
         <button type="button" class="w-navitem" data-page="when"><svg><use href="#i-calendar"/></svg>When they play</button>
+        <button type="button" class="w-navitem" data-page="telegram"><svg><use href="#i-send"/></svg>Telegram</button>
         <button type="button" class="w-navitem" data-page="activity"><svg><use href="#i-list"/></svg>Activity</button>
       </nav>
 
@@ -416,6 +418,47 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
           </div>
           <hr>
           <p class="w-sub" style="max-width:760px">Shout-outs go into the show with FPP's "Insert Playlist After Current", through a playlist called <b>Shout Outs</b> that this plugin rewrites each time. A viewer request (Remote Falcon) or another plugin that inserts in the same gap goes first; the shout-out then waits for the next gap.</p>
+        </section>
+
+        <!-- Telegram -->
+        <section class="w-page" data-page="telegram" hidden>
+          <h1>Telegram <span class="w-saved">Saved</span></h1>
+          <p class="w-sub" style="max-width:760px">Queue shout-outs from your phone: send the bot a message and it's queued, just like typing it on Home. The bot also answers /queue, /status, /on, /off and /voices, and can tell you when a shout-out plays.</p>
+
+          <h2>Bot</h2>
+          <div class="w-status" id="so-tgstatus" data-state="held"><span class="w-statetext" id="so-tgstate">No bot yet.</span></div>
+          <div class="w-stack">
+            <label for="so-tgtoken">Bot token</label>
+            <div class="w-row" style="flex-wrap:nowrap"><input type="password" id="so-tgtoken" autocomplete="off" placeholder="123456789:AA…">
+              <button type="button" class="w-btn w-accent" id="so-tgsave" style="min-width:80px">Save</button>
+              <button type="button" class="w-btn" id="so-tgdelete" style="min-width:80px">Remove</button></div>
+            <span class="w-sub" id="so-tgtokenmsg"></span>
+          </div>
+          <details style="max-width:760px; margin-bottom:18px">
+            <summary class="w-link" style="display:inline">How do I make a bot?</summary>
+            <ol class="w-sub" style="margin-top:8px">
+              <li>In Telegram, open a chat with <b>@BotFather</b> and send <b>/newbot</b>.</li>
+              <li>Give it a name (e.g. "Smith Family Lights") and a username ending in "bot".</li>
+              <li>BotFather replies with a token like <code>123456789:AAH…</code>. Paste it above and press Save.</li>
+            </ol>
+            <p class="w-sub">Use a bot made just for Shout Outs. A bot that another plugin already reads (Pay to Play's, for example) can't be shared.</p>
+          </details>
+
+          <h2>Who can send shout-outs</h2>
+          <p class="w-sub" style="max-width:760px">Only chats you pair here. Anyone else who finds the bot gets a polite no, so nobody else can use your ElevenLabs characters.</p>
+          <table class="w-table"><thead><tr><th>Chat</th><th></th></tr></thead><tbody id="so-tgchats"></tbody></table>
+          <div class="w-empty" id="so-tgnochats">No chats paired yet.</div>
+          <div class="w-row" style="margin-top:6px">
+            <button type="button" class="w-btn w-accent" id="so-tgpair">Pair a chat</button>
+            <span id="so-tgpaircode" class="w-sub"></span>
+          </div>
+          <div id="so-tgpairbox" class="w-status" style="margin-top:14px; max-width:760px" hidden>
+            <span class="w-statetext">Open <a id="so-tglink" target="_blank" rel="noopener"></a> in Telegram and send this code: <b id="so-tgcode" style="font-size:24px; letter-spacing:3px; margin-left:6px"></b><br>
+              <span class="w-sub">It works once, for 15 minutes. To pair a group, add the bot to the group and send <b>/start <span id="so-tgcode2"></span></b> there.</span></span>
+          </div>
+
+          <h2>Messages</h2>
+          <label class="w-check"><input type="checkbox" data-key="tgNotify"> Tell paired chats when a shout-out starts playing</label>
         </section>
 
         <!-- Activity -->
@@ -589,9 +632,67 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         $('so-warn').hidden = !warn.length;
         $('so-warntext').textContent = warn.join(' ');
         $('so-log').textContent = (st.log || []).slice().reverse().join('\n');
+        drawTelegram();
         const waiting = q.filter((i) => i.state !== 'played').length;
         $('w-qbadge').textContent = waiting ? String(waiting) : '';
     }
+
+    let tgChatCount = null;
+    function drawTelegram() {
+        const t = state.telegram || {};
+        const box = $('so-tgstatus');
+        if (!t.hasToken) { $('so-tgstate').textContent = 'No bot yet. Make one with @BotFather and paste its token below.'; box.dataset.state = 'held'; }
+        else if (t.error) { $('so-tgstate').textContent = t.error; box.dataset.state = 'next'; }
+        else if (!state.running) { $('so-tgstate').textContent = "Saved, but the background program isn't running."; box.dataset.state = 'next'; }
+        else if (t.bot) { $('so-tgstate').textContent = 'Listening as @' + t.bot + (t.botName ? ' (' + t.botName + ')' : '') + '.'; box.dataset.state = 'playing'; }
+        else { $('so-tgstate').textContent = 'Connecting…'; box.dataset.state = 'queued'; }
+        $('so-tgdelete').disabled = !t.hasToken;
+        $('so-tgpair').disabled = !t.hasToken;
+        const pairing = t.pair && t.bot;
+        $('so-tgpairbox').hidden = !pairing;
+        if (pairing) {
+            $('so-tgcode').textContent = t.pair;
+            $('so-tgcode2').textContent = t.pair;
+            $('so-tglink').textContent = '@' + t.bot;
+            $('so-tglink').href = 'https://t.me/' + encodeURIComponent(t.bot);
+        }
+        const chats = cfg.tgChats || [];
+        if (tgChatCount !== null && chats.length > tgChatCount) toast('Paired with ' + chats[chats.length - 1].name + '.');
+        tgChatCount = chats.length;
+        const body = $('so-tgchats');
+        const shown = JSON.stringify(chats);
+        if (body.dataset.shown === shown) return;
+        body.dataset.shown = shown;
+        body.replaceChildren(...chats.map((c) => el('tr', {},
+            el('td', { text: c.name }),
+            el('td', { style: 'text-align:right' }, iconBtn('delete', 'Unpair this chat', async () => {
+                if (!await ask('Unpair ' + c.name + '?', "That chat won't be able to send shout-outs any more. You can pair it again later.", 'Unpair')) return;
+                save({ tgChats: cfg.tgChats.filter((x) => x.id !== c.id) }, pageOf(body));
+            })))));
+        $('so-tgnochats').hidden = chats.length > 0;
+    }
+
+    $('so-tgsave').addEventListener('click', async () => {
+        const token = $('so-tgtoken').value.trim();
+        if (!token) { $('so-tgtoken').focus(); return; }
+        $('so-tgtokenmsg').textContent = 'Checking the token with Telegram…';
+        try {
+            const a = await call('tgSaveToken', { token });
+            $('so-tgtoken').value = '';
+            $('so-tgtokenmsg').textContent = '';
+            toast('Bot saved: @' + a.bot + '. Now pair your chat.');
+        } catch (e) { $('so-tgtokenmsg').textContent = e.message; }
+        refresh();
+    });
+    $('so-tgdelete').addEventListener('click', async () => {
+        if (!await ask('Remove the bot?', 'The bot stops taking shout-outs. Paired chats are kept, in case you add it back.', 'Remove')) return;
+        try { await call('tgDeleteToken'); } catch (e) { tell("Couldn't remove it", e.message); }
+        refresh();
+    });
+    $('so-tgpair').addEventListener('click', async () => {
+        try { await call('tgPair'); } catch (e) { tell("Couldn't make a code", e.message); }
+        refresh();
+    });
 
     function drawQueue() {
         const list = $('so-queue');

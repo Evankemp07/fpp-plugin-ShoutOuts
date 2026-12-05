@@ -32,7 +32,7 @@ MEDIA = os.environ.get("MOCK_MEDIA") or tempfile.mkdtemp(prefix="shoutouts-media
 for d in ("music", "sequences", "playlists", "config", "plugindata"):
     os.makedirs(os.path.join(MEDIA, d), exist_ok=True)
 ENV = dict(os.environ, MEDIADIR=MEDIA, SHOUTOUTS_FPP_API="http://127.0.0.1:%d/api" % PORT,
-           SHOUTOUTS_EL_API="http://127.0.0.1:%d/el" % PORT)
+           SHOUTOUTS_EL_API="http://127.0.0.1:%d/el" % PORT, SHOUTOUTS_TG_API="http://127.0.0.1:%d/tg" % PORT)
 PY = sys.executable
 
 try:
@@ -133,6 +133,73 @@ class Player:
 
 
 PLAYER = Player()
+
+
+class FakeTelegram:
+    """Telegram's Bot API, as far as the plugin uses it. /mock/tg/say and
+    /mock/tg/tap play the person on the phone; /mock/tg/out shows the bot's side."""
+
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.updates, self.next_update = [], 1
+        self.messages, self.next_mid = {}, 100
+        self.out = []
+
+    def chat(self, cid):
+        return {"id": cid, "type": "private", "first_name": "Tester %d" % cid}
+
+    def say(self, cid, text):
+        with self.lock:
+            self.next_mid += 1
+            self.updates.append({"update_id": self.next_update, "message": {
+                "message_id": self.next_mid, "chat": self.chat(cid), "text": text, "date": int(time.time())}})
+            self.next_update += 1
+            self.lock.notify_all()
+
+    def tap(self, cid, mid, data):
+        with self.lock:
+            m = self.messages[mid]
+            self.updates.append({"update_id": self.next_update, "callback_query": {
+                "id": "cb%d" % self.next_update, "data": data, "from": {"id": cid},
+                "message": {"message_id": mid, "chat": self.chat(cid), "text": m["text"],
+                            "reply_markup": json.loads(json.dumps(m.get("reply_markup") or {}))}}})
+            self.next_update += 1
+            self.lock.notify_all()
+
+    def call(self, token, method, body):
+        if ":" not in token or token.split(":")[1] != "AAtestTOKENtestTOKENtestTOKEN":
+            return 401, {"ok": False, "error_code": 401, "description": "Unauthorized"}
+        with self.lock:
+            if method == "getMe":
+                return 200, {"ok": True, "result": {"id": 1, "is_bot": True, "username": "TestLightsBot", "first_name": "Test Lights"}}
+            if method == "getUpdates":
+                end = time.time() + min(2, body.get("timeout", 0))
+                while True:
+                    got = [u for u in self.updates if u["update_id"] >= body.get("offset", 0)]
+                    if got or time.time() >= end:
+                        return 200, {"ok": True, "result": got}
+                    self.lock.wait(end - time.time())
+            if method == "sendMessage":
+                self.next_mid += 1
+                m = {"message_id": self.next_mid, "chat_id": body["chat_id"], "text": body["text"],
+                     "reply_markup": body.get("reply_markup")}
+                self.messages[self.next_mid] = m
+                self.out.append(dict(m, method="send"))
+                return 200, {"ok": True, "result": {"message_id": self.next_mid}}
+            if method == "editMessageText":
+                m = self.messages[body["message_id"]]
+                m.update(text=body["text"], reply_markup=body.get("reply_markup"))
+                self.out.append(dict(m, method="edit"))
+                return 200, {"ok": True, "result": True}
+            if method == "answerCallbackQuery":
+                self.out.append({"method": "answer", "text": body.get("text"), "alert": body.get("show_alert")})
+                return 200, {"ok": True, "result": True}
+            if method == "setMyCommands":
+                return 200, {"ok": True, "result": True}
+        return 404, {"ok": False, "error_code": 404, "description": "Not Found"}
+
+
+TG = FakeTelegram()
 
 
 def fake_speech(text):
@@ -236,6 +303,16 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/mock/start":
             PLAYER.start_main()
             return self.send(200, {"ok": True})
+        if p == "/mock/tg/say":
+            q = parse_qs(u.query)
+            TG.say(int(q["chat"][0]), q["text"][0])
+            return self.send(200, {"ok": True})
+        if p == "/mock/tg/tap":
+            q = parse_qs(u.query)
+            TG.tap(int(q["chat"][0]), int(q["mid"][0]), q["data"][0])
+            return self.send(200, {"ok": True})
+        if p == "/mock/tg/out":
+            return self.send(200, TG.out[-30:])
         if p == "/mock/log":
             return self.send(200, PLAYER.log[-40:])
         if p == "/el/v2/voices":
@@ -258,6 +335,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/plugin/fpp-plugin-ShoutOuts/do":
             a = self.plugin(b.get("verb", ""), b)
             return self.send(200 if a.get("ok") else 400, a)
+        if p.startswith("/tg/bot"):
+            token, _, method = p[len("/tg/bot"):].partition("/")
+            code, answer = TG.call(token, method, b)
+            return self.send(code, answer)
         if p == "/api/command":
             PLAYER.command(b.get("command"), b.get("args") or [])
             return self.send(200, {"Status": "OK"})
