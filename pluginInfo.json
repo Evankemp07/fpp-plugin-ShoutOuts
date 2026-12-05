@@ -1,0 +1,58 @@
+{
+	"repoName": "fpp-plugin-ShoutOuts",
+	"name": "Shout Outs",
+	"author": "Evankemp07",
+	"description": "Queue spoken shout-outs (\"Merry Christmas to the Smith family!\") that play between the songs of your show, with your singing trees, pumpkins or other faces mouthing the words. You type the message on the plugin's page; ElevenLabs reads it aloud, and the plugin works out the mouth shapes from when each letter is spoken and makes a short FPP sequence for your faces. Faces come from your xLights layout, so it works with any face that has a node-range face definition.",
+	"homeURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts",
+	"srcURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts.git",
+	"bugURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts/issues",
+	"allowUpdates": 1,
+	"releaseNotesStyle": "gitHistory",
+	"privacy": {
+		"summary": "Sends the text of each shout-out you type to ElevenLabs, which reads it aloud, and plays the result on your show between songs.",
+		"sends": [
+			{
+				"to": "api.elevenlabs.io",
+				"what": "your ElevenLabs API key, the text of each shout-out, and the voice and voice settings you picked; and, when the page opens its settings, requests for your voices, models and character usage",
+				"why": "to turn each shout-out into speech, with the time each letter is spoken (for the mouth)",
+				"alwaysOn": false
+			}
+		],
+		"collects": [
+			{
+				"what": "the shout-outs you type, their audio, and when they played (the last 100)",
+				"about": "operator",
+				"keptDays": 0,
+				"canDelete": true,
+				"where": "plugindata/fpp-plugin-ShoutOuts/"
+			}
+		],
+		"sensors": [],
+		"remoteAccess": "none",
+		"systemChanges": [
+			{
+				"kind": "service",
+				"what": "runs a small background program while FPP is running, which watches the playlist and lines up shout-outs between songs"
+			},
+			{
+				"kind": "content",
+				"what": "keeps a playlist called \"Shout Outs\", rewritten before each break, and puts each shout-out's voice (ShoutOut-*.wav) and sequence (ShoutOut-*.fseq) in the music and sequences folders while it waits to play, deleting them afterwards"
+			}
+		],
+		"closedCode": false,
+		"other": "Anyone who can open this player's web pages can add shout-outs (which use your ElevenLabs characters), play them, change the plugin's settings, or replace the ElevenLabs key, the same as other FPP settings. The key itself is never shown again once saved."
+	},
+	"versions": [
+		{
+			"minFPPVersion": "7.0",
+			"maxFPPVersion": "0",
+			"branch": "master",
+			"sha": ""
+		}
+	],
+	"dependencies": {
+		"packages": [
+			"python3"
+		]
+	}
+}
