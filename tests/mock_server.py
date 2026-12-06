@@ -32,7 +32,8 @@ MEDIA = os.environ.get("MOCK_MEDIA") or tempfile.mkdtemp(prefix="shoutouts-media
 for d in ("music", "sequences", "playlists", "config", "plugindata"):
     os.makedirs(os.path.join(MEDIA, d), exist_ok=True)
 ENV = dict(os.environ, MEDIADIR=MEDIA, SHOUTOUTS_FPP_API="http://127.0.0.1:%d/api" % PORT,
-           SHOUTOUTS_EL_API="http://127.0.0.1:%d/el" % PORT, SHOUTOUTS_TG_API="http://127.0.0.1:%d/tg" % PORT)
+           SHOUTOUTS_EL_API="http://127.0.0.1:%d/el" % PORT, SHOUTOUTS_TG_API="http://127.0.0.1:%d/tg" % PORT,
+           SHOUTOUTS_CLAUDE_API="http://127.0.0.1:%d/claude" % PORT)
 PY = sys.executable
 
 try:
@@ -200,6 +201,54 @@ class FakeTelegram:
 
 
 TG = FakeTelegram()
+CLAUDE_KEY = "sk-ant-api03-localtestkey0123456789"
+CLAUDE_LOG = []
+
+
+def fake_claude(headers, path, body):
+    """The Messages API, checking the request the way the real one would."""
+    if headers.get("x-api-key") != CLAUDE_KEY:
+        return 401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}
+    if headers.get("anthropic-version") != "2026-10-21":
+        return 400, {"type": "error", "error": {"type": "invalid_request_error", "message": "bad anthropic-version"}}
+    if path.startswith("/v1/models"):
+        return 200, {"data": [{"id": "claude-opus-5-5", "type": "model"}], "has_more": False}
+    problems = []
+    if body.get("model") not in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
+        problems.append("model")
+    if "thinking" in body or "temperature" in body:
+        problems.append("thinking/temperature sent")
+    oc = body.get("output_config") or {}
+    if oc.get("effort") != "low" or (oc.get("format") or {}).get("type") != "json_schema":
+        problems.append("output_config")
+    schema = (oc.get("format") or {}).get("schema") or {}
+    if schema.get("additionalProperties") is not False or schema.get("required") != ["text"]:
+        problems.append("schema")
+    if body.get("model") in ("claude-opus-5-5", "claude-sonnet-5-5"):
+        if body.get("fallbacks") != "default" or headers.get("anthropic-beta") != "server-side-fallback-2026-07-01":
+            problems.append("fallbacks")
+    elif "fallbacks" in body:
+        problems.append("fallbacks on a model without them")
+    msgs = body.get("messages") or []
+    if len(msgs) != 1 or msgs[0].get("role") != "user" or not body.get("system"):
+        problems.append("messages/system")
+    CLAUDE_LOG.append({"headers": {k: v for k, v in headers.items() if k.lower() != "x-api-key"}, "body": body,
+                       "problems": problems})
+    if problems:
+        return 400, {"type": "error", "error": {"type": "invalid_request_error", "message": ", ".join(problems)}}
+    instruction = msgs[0]["content"]
+    if "REFUSE" in instruction:
+        return 200, {"type": "message", "role": "assistant", "content": [], "stop_reason": "refusal",
+                     "stop_details": {"type": "refusal", "category": None}}
+    again = "different version" in instruction
+    first = instruction.split("\n")[0]
+    text = ("Ho ho ho! " if again else "") + "Hey everybody, a huge holiday welcome to " + \
+        (first.split(" the ", 1)[1].split(" to ")[0].split(" and ")[0] if " the " in first else "our friends") + \
+        "! Thanks so much for coming out to the light show tonight."
+    return 200, {"type": "message", "role": "assistant", "model": body["model"],
+                 "content": [{"type": "thinking", "thinking": "", "signature": "x"},
+                             {"type": "text", "text": json.dumps({"text": text})}],
+                 "stop_reason": "end_turn", "usage": {"input_tokens": 300, "output_tokens": 80}}
 
 
 def fake_speech(text):
@@ -311,6 +360,11 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(u.query)
             TG.tap(int(q["chat"][0]), int(q["mid"][0]), q["data"][0])
             return self.send(200, {"ok": True})
+        if p.startswith("/claude/"):
+            code, answer = fake_claude({k.lower(): v for k, v in self.headers.items()}, p[len("/claude"):] + ("?" + u.query if u.query else ""), {})
+            return self.send(code, answer)
+        if p == "/mock/claude/log":
+            return self.send(200, CLAUDE_LOG[-10:])
         if p == "/mock/tg/out":
             return self.send(200, TG.out[-30:])
         if p == "/mock/log":
@@ -335,6 +389,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/plugin/fpp-plugin-ShoutOuts/do":
             a = self.plugin(b.get("verb", ""), b)
             return self.send(200 if a.get("ok") else 400, a)
+        if p.startswith("/claude/"):
+            code, answer = fake_claude({k.lower(): v for k, v in self.headers.items()}, p[len("/claude"):], b)
+            return self.send(code, answer)
         if p.startswith("/tg/bot"):
             token, _, method = p[len("/tg/bot"):].partition("/")
             code, answer = TG.call(token, method, b)

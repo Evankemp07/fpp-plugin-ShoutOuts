@@ -88,6 +88,23 @@ Open **Status/Control → Shout Outs**.
 - **Played** keeps the last 100, with **Queue again**.
 - The dot by each one: blue queued, yellow plays after this song, green playing, hollow held, red problem.
 
+## AI writer (Claude)
+
+Instead of typing a shout-out word for word, say what it should do, like "welcome the Johnson family to the light show and thank them", and Claude writes it.
+
+1. Make a Claude API key at [platform.claude.com](https://platform.claude.com) (Settings, API keys). It needs credit on the account; each shout-out costs well under a cent with Claude Opus 5.5.
+2. In the plugin, open **AI writer**, paste the key and press **Save** (it's checked with Anthropic and never shown again).
+3. Optionally give the show's name, who's talking (a singing Christmas tree, a talking pumpkin…) and style notes ("rhyme when you can", "mention our hot cocoa stand").
+
+On **Home**, switch to **Write it for me**, type the instruction and press:
+
+- **Write it**: Claude's version goes in the box for you to check, edit and **Add to queue**. **Try another** writes a different one.
+- **Write and queue**: straight into the queue, no review.
+
+In Telegram, `/write <instruction>` sends you a draft with **Queue it**, **Another** and **Discard** buttons, and `/say <words>` queues exact words. On the Telegram page you choose whether a plain message is queued word for word or written by Claude.
+
+Claude keeps shout-outs short (one or two sentences), fixes typos in ordinary words but keeps names as you spelled them, and doesn't invent details about people.
+
 ## Telegram
 
 Queue shout-outs from your phone by messaging a Telegram bot. The player asks Telegram for new messages, so nothing on your network has to be opened up.
@@ -100,7 +117,8 @@ Only paired chats can use the bot; anyone else gets a polite no, so nobody else 
 
 In a paired chat:
 
-- **Any message** becomes a shout-out, made with the default voice. The bot says where it is in the queue, with **Play now**, **Hold** and **Remove** buttons.
+- **Any message** becomes a shout-out, made with the default voice (or, if you chose it on the Telegram page, an instruction Claude writes from). The bot says where it is in the queue, with **Play now**, **Hold** and **Remove** buttons.
+- `/write <instruction>` has Claude write one (see AI writer); `/say <words>` queues exact words.
 - `/queue` lists what's waiting, with buttons for each one.
 - `/status` says whether shout-outs are on and what the show is playing.
 - `/on` and `/off` turn playing between songs on and off.
@@ -125,7 +143,7 @@ With **Tell paired chats when a shout-out starts playing** ticked, the bot messa
 
 ## Privacy
 
-The text of each shout-out, the chosen voice and your API key go to ElevenLabs (api.elevenlabs.io) to make the voice. If you set up a Telegram bot, the player talks to Telegram (api.telegram.org) with the bot's token, to read messages sent to the bot and to answer paired chats. Nothing else leaves the player. Shout-outs and their audio, the bot token and the paired chats' names stay in `plugindata/fpp-plugin-ShoutOuts/` and the plugin's settings until you delete them; uninstalling removes them all. Anyone who can open the player's web pages can use the plugin, like the rest of FPP.
+The text of each shout-out, the chosen voice and your API key go to ElevenLabs (api.elevenlabs.io) to make the voice. If you use the AI writer, your instruction, the show name, speaker and style notes, and your Claude API key go to Anthropic (api.anthropic.com) so Claude can write the shout-out. If you set up a Telegram bot, the player talks to Telegram (api.telegram.org) with the bot's token, to read messages sent to the bot and to answer paired chats. Nothing else leaves the player. Shout-outs and their audio, the bot token and the paired chats' names stay in `plugindata/fpp-plugin-ShoutOuts/` and the plugin's settings until you delete them; uninstalling removes them all. Anyone who can open the player's web pages can use the plugin, like the rest of FPP.
 
 ## Files
 

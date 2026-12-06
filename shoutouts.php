@@ -173,6 +173,13 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
 #shoutouts .w-chip:hover { background: var(--w-hover); border-color: var(--w-field-hover); }
 #shoutouts pre.w-log { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 13px; white-space: pre-wrap; margin: 0; padding: 12px; background: var(--w-pane); max-height: 480px; overflow: auto; }
 
+/* Pivot (Windows 10 tabs) */
+#shoutouts .w-pivot { display: flex; gap: 24px; margin: 0 0 10px; }
+#shoutouts .w-pivot button { font: inherit; font-size: 15px; background: none; border: 0; padding: 4px 0 6px; color: var(--w-sub); cursor: default; border-bottom: 2px solid transparent; }
+#shoutouts .w-pivot button:hover { color: var(--w-text); }
+#shoutouts .w-pivot button[aria-selected=true] { color: var(--w-text); font-weight: 600; border-bottom-color: var(--w-accent); }
+#shoutouts .w-note { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 10px; background: var(--w-pane); font-size: 13px; color: var(--w-sub); margin-top: 6px; }
+
 /* Indeterminate progress: the running dots */
 #shoutouts .w-progress { position: relative; height: 4px; width: 200px; overflow: hidden; display: inline-block; vertical-align: middle; }
 #shoutouts .w-progress[hidden] { display: none; }
@@ -219,6 +226,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
       <symbol id="i-mic" viewBox="0 0 16 16"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15M5.5 15h5" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
       <symbol id="i-tree" viewBox="0 0 16 16"><path d="M8 1L3 7h2.5L2 12h12l-3.5-5H13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 12v3" stroke="currentColor" stroke-width="1.2"/><circle cx="6.6" cy="8.3" r=".7" fill="currentColor"/><circle cx="9.4" cy="8.3" r=".7" fill="currentColor"/></symbol>
       <symbol id="i-calendar" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="12" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 6h13M4.5 1v3M11.5 1v3" stroke="currentColor" stroke-width="1.2"/><path d="M4.5 9h2M9.5 9h2M4.5 12h2" stroke="currentColor" stroke-width="1.2"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.5l1.6 4.9 4.9 1.6-4.9 1.6L8 14.5l-1.6-4.9L1.5 8l4.9-1.6z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
       <symbol id="i-send" viewBox="0 0 16 16"><path d="M1.5 7.5L14.5 1.5 11 14.5 7.5 9.5zM7.5 9.5L14.5 1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
       <symbol id="i-list" viewBox="0 0 16 16"><path d="M5 3.5h10M5 8h10M5 12.5h10" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 3.5h1M1.5 8h1M1.5 12.5h1" stroke="currentColor" stroke-width="1.6"/></symbol>
       <symbol id="i-play" viewBox="0 0 16 16"><path d="M4 2.2v11.6L13.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
@@ -251,6 +259,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         <button type="button" class="w-navitem" data-page="played"><svg><use href="#i-history"/></svg>Played</button>
         <div class="w-group">Settings</div>
         <button type="button" class="w-navitem" data-page="voice"><svg><use href="#i-mic"/></svg>Voice</button>
+        <button type="button" class="w-navitem" data-page="ai"><svg><use href="#i-spark"/></svg>AI writer</button>
         <button type="button" class="w-navitem" data-page="faces"><svg><use href="#i-tree"/></svg>Singing faces</button>
         <button type="button" class="w-navitem" data-page="when"><svg><use href="#i-calendar"/></svg>When they play</button>
         <button type="button" class="w-navitem" data-page="telegram"><svg><use href="#i-send"/></svg>Telegram</button>
@@ -271,8 +280,14 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
           <div class="w-two">
             <div>
               <h2>New shout-out</h2>
+              <div class="w-pivot" role="tablist">
+                <button type="button" role="tab" id="so-mode-exact" aria-selected="true">Say exactly this</button>
+                <button type="button" role="tab" id="so-mode-write" aria-selected="false">Write it for me</button>
+              </div>
               <textarea id="so-text" maxlength="1000" placeholder="Merry Christmas to the Johnson family, all the way from Ohio!"></textarea>
-              <div class="w-row" style="margin:8px 0 12px">
+              <div class="w-note" id="so-writtennote" hidden><span id="so-writtenfrom"></span><button type="button" class="w-link" id="so-another">Try another</button></div>
+              <div class="w-note" id="so-nokey" hidden><span>Claude writes shout-outs for you from an instruction. Add a Claude API key under <button type="button" class="w-link" id="so-gotoai">AI writer</button> first.</span></div>
+              <div class="w-row" style="margin:8px 0 12px" id="so-chips">
                 <button type="button" class="w-chip" data-text="Merry Christmas to ">Merry Christmas to…</button>
                 <button type="button" class="w-chip" data-text="Happy birthday, ">Happy birthday…</button>
                 <button type="button" class="w-chip" data-text="Welcome to the show, ">Welcome…</button>
@@ -283,6 +298,8 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
                 <select id="so-voice-once" style="max-width:260px"></select>
                 <button type="button" class="w-btn w-accent" id="so-add">Add to queue</button>
                 <button type="button" class="w-btn" id="so-addhold" title="Make it now, play it only when you release it">Add and hold</button>
+                <button type="button" class="w-btn w-accent" id="so-write" hidden title="Claude writes it; you check it before it's queued">Write it</button>
+                <button type="button" class="w-btn" id="so-writequeue" hidden title="Claude writes it and it goes straight into the queue">Write and queue</button>
               </div>
               <div class="w-row" style="min-height:28px; margin-top:6px">
                 <span class="w-progress" id="so-busy" hidden><i></i><i></i><i></i><i></i><i></i></span>
@@ -343,6 +360,31 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             <div class="w-stack"><span class="w-label">Speed <span class="w-sub" data-show="speed"></span></span><input type="range" min="0.7" max="1.2" step="0.05" data-key="speed"></div>
             <div class="w-stack"><span class="w-label">Volume <span class="w-sub" data-show="levelDb"></span></span><input type="range" min="-30" max="-8" step="1" data-key="levelDb"><span class="w-sub">-16 suits most shows. Raise it if songs drown it out on the radio.</span></div>
           </div>
+        </section>
+
+        <!-- AI writer -->
+        <section class="w-page" data-page="ai" hidden>
+          <h1>AI writer <span class="w-saved">Saved</span></h1>
+          <p class="w-sub" style="max-width:760px">Instead of typing a shout-out word for word, say what it should do ("welcome the Johnson family to the show and thank them") and Claude writes it. Use "Write it for me" on Home, or /write in Telegram.</p>
+
+          <h2>Claude account</h2>
+          <div class="w-stack">
+            <label for="so-aikey">Claude API key</label>
+            <div class="w-row" style="flex-wrap:nowrap"><input type="password" id="so-aikey" autocomplete="off" placeholder="sk-ant-…">
+              <button type="button" class="w-btn w-accent" id="so-aisave" style="min-width:80px">Save</button>
+              <button type="button" class="w-btn" id="so-aidelete" style="min-width:80px">Remove</button></div>
+            <span class="w-sub" id="so-aikeystate"></span>
+          </div>
+
+          <h2>How it writes</h2>
+          <div class="w-stack">
+            <label for="so-aimodel">Model</label>
+            <select id="so-aimodel" data-key="aiModel"></select>
+            <span class="w-sub">Claude Opus 5.5 writes the best shout-outs. Each one costs well under a cent.</span>
+          </div>
+          <div class="w-stack"><label>Show name</label><input type="text" data-key="aiShowName" placeholder="e.g. Kemp Family Lights"><span class="w-sub">Optional. Claude may mention it.</span></div>
+          <div class="w-stack"><label>Who's talking</label><input type="text" data-key="aiSpeaker"><span class="w-sub">e.g. a singing Christmas tree, a talking pumpkin, Santa's elf.</span></div>
+          <div class="w-stack"><label>Style notes</label><textarea data-key="aiStyle" style="min-height:70px" placeholder="e.g. Rhyme when you can. Mention our hot cocoa stand. Never longer than 25 words."></textarea></div>
         </section>
 
         <!-- Singing faces -->
@@ -458,7 +500,10 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
           </div>
 
           <h2>Messages</h2>
-          <label class="w-check"><input type="checkbox" data-key="tgNotify"> Tell paired chats when a shout-out starts playing</label>
+          <p style="margin-bottom:2px">When you send the bot a plain message:</p>
+          <div><label class="w-check"><input type="radio" name="so-tgplain" value="exact"> Queue it word for word (use /write to have Claude write one)</label></div>
+          <div><label class="w-check"><input type="radio" name="so-tgplain" value="write"> Claude writes a shout-out from it (use /say for exact words)</label></div>
+          <label class="w-check" style="margin-top:8px"><input type="checkbox" data-key="tgNotify"> Tell paired chats when a shout-out starts playing</label>
         </section>
 
         <!-- Activity -->
@@ -633,9 +678,35 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         $('so-warntext').textContent = warn.join(' ');
         $('so-log').textContent = (st.log || []).slice().reverse().join('\n');
         drawTelegram();
+        drawWriteState();
         const waiting = q.filter((i) => i.state !== 'played').length;
         $('w-qbadge').textContent = waiting ? String(waiting) : '';
     }
+
+    function drawAiKey() {
+        $('so-aikeystate').textContent = state.hasAiKey ? 'A key is saved. It stays on this player and is never shown again.'
+            : 'Make one at platform.claude.com (Settings, API keys). Saving checks it with Anthropic.';
+        $('so-aidelete').disabled = !state.hasAiKey;
+    }
+    $('so-aisave').addEventListener('click', async () => {
+        const key = $('so-aikey').value.trim();
+        if (!key) { $('so-aikey').focus(); return; }
+        $('so-aikeystate').textContent = 'Checking the key with Anthropic…';
+        try {
+            await call('aiSaveKey', { key });
+            $('so-aikey').value = '';
+            state.hasAiKey = true;
+            toast('Claude API key saved. Try "Write it for me" on Home.');
+        } catch (e) { $('so-aikeystate').textContent = e.message; return; }
+        drawAiKey();
+        drawWriteState();
+    });
+    $('so-aidelete').addEventListener('click', async () => {
+        if (!await ask('Remove the Claude API key?', 'Claude stops writing shout-outs until you add a key again. Everything else keeps working.', 'Remove')) return;
+        try { await call('aiDeleteKey'); state.hasAiKey = false; } catch (e) { tell("Couldn't remove it", e.message); }
+        drawAiKey();
+        drawWriteState();
+    });
 
     let tgChatCount = null;
     function drawTelegram() {
@@ -774,6 +845,8 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             $('so-text').dispatchEvent(new Event('input'));
             msg.textContent = '';
             toast(hold ? 'Added and held. Press Release when it should play.' : 'Added to the queue.');
+            $('so-writtennote').hidden = true;
+            exactDraft = '';
             loadUsage();
         } catch (e) {
             msg.className = 'w-error';
@@ -785,7 +858,83 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
     }
     $('so-add').addEventListener('click', () => add(false));
     $('so-addhold').addEventListener('click', () => add(true));
-    $('so-text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) add(false); });
+
+    // "Write it for me": Claude turns an instruction into the words to say.
+    let mode = 'exact';
+    let written = null;          // {instruction, text} of the last thing Claude wrote
+    let exactDraft = '';         // what was in the box before switching to "write"
+    let writeDraft = '';
+    function setMode(m) {
+        if (m === mode) return;
+        const t = $('so-text');
+        if (mode === 'exact') exactDraft = t.value; else writeDraft = t.value;
+        mode = m;
+        t.value = m === 'exact' ? exactDraft : writeDraft;
+        t.placeholder = m === 'exact' ? 'Merry Christmas to the Johnson family, all the way from Ohio!'
+            : 'Welcome the Johnson family to the light show and thank them for coming';
+        $('so-mode-exact').setAttribute('aria-selected', String(m === 'exact'));
+        $('so-mode-write').setAttribute('aria-selected', String(m === 'write'));
+        ['so-add', 'so-addhold'].forEach((id) => { $(id).hidden = m !== 'exact'; });
+        ['so-write', 'so-writequeue'].forEach((id) => { $(id).hidden = m !== 'write'; });
+        $('so-chips').style.visibility = m === 'exact' ? '' : 'hidden';
+        if (m === 'write') $('so-writtennote').hidden = true;
+        drawWriteState();
+        t.dispatchEvent(new Event('input'));
+        t.focus();
+    }
+    function drawWriteState() {
+        const noKey = mode === 'write' && state && !state.hasAiKey;
+        $('so-nokey').hidden = !noKey;
+        $('so-write').disabled = $('so-writequeue').disabled = !!noKey;
+    }
+    $('so-mode-exact').addEventListener('click', () => setMode('exact'));
+    $('so-mode-write').addEventListener('click', () => setMode('write'));
+    $('so-gotoai').addEventListener('click', () => go('ai'));
+
+    async function writeIt(queueToo, again) {
+        const instruction = again ? written.instruction : $('so-text').value.trim();
+        if (!instruction) { $('so-text').focus(); return; }
+        const msg = $('so-addmsg');
+        const buttons = ['so-add', 'so-addhold', 'so-write', 'so-writequeue', 'so-another'];
+        buttons.forEach((id) => { $(id).disabled = true; });
+        $('so-busy').hidden = false;
+        msg.className = 'w-sub';
+        msg.textContent = again ? 'Writing another…' : 'Claude is writing it…';
+        try {
+            const a = await call('aiWrite', { instruction, previous: again ? $('so-text').value : undefined });
+            written = { instruction, text: a.text };
+            writeDraft = '';
+            if (queueToo) {
+                msg.textContent = 'Making the voice…';
+                const sel = $('so-voice-once');
+                await call('create', { text: a.text, voiceId: sel.value, voiceName: sel.selectedOptions[0] ? sel.selectedOptions[0].dataset.name : '' });
+                $('so-text').value = '';
+                $('so-text').dispatchEvent(new Event('input'));
+                toast('Claude wrote it and it\u2019s queued: \u201c' + a.text + '\u201d');
+                loadUsage();
+            } else {
+                exactDraft = a.text;
+                if (mode !== 'exact') setMode('exact'); else { $('so-text').value = a.text; $('so-text').dispatchEvent(new Event('input')); }
+                $('so-writtenfrom').textContent = 'Written by Claude from \u201c' + instruction + '\u201d. Edit it if you like, then Add to queue.';
+                $('so-writtennote').hidden = false;
+            }
+            msg.textContent = '';
+        } catch (e) {
+            msg.className = 'w-error';
+            msg.textContent = e.message;
+        }
+        $('so-busy').hidden = true;
+        buttons.forEach((id) => { $(id).disabled = false; });
+        drawWriteState();
+        refresh();
+    }
+    $('so-write').addEventListener('click', () => writeIt(false));
+    $('so-writequeue').addEventListener('click', () => writeIt(true));
+    $('so-another').addEventListener('click', () => { if (written) writeIt(false, true); });
+    $('so-text').addEventListener('input', () => {
+        if (mode === 'exact' && written && $('so-text').value.trim() === '') $('so-writtennote').hidden = true;
+    });
+    $('so-text').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { if (mode === 'write') writeIt(false); else add(false); } });
     $('so-clearhist').addEventListener('click', async () => {
         if (await ask('Delete every played shout-out?', "Their audio is deleted too. This can't be undone.", 'Delete')) act('clearHistory');
     });
@@ -845,6 +994,13 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             r.checked = r.value === cfg.restOfShow;
             r.onchange = () => save({ restOfShow: r.value }, pageOf(r));
         });
+        root.querySelectorAll('input[name=so-tgplain]').forEach((r) => {
+            r.checked = r.value === cfg.tgPlain;
+            r.onchange = () => save({ tgPlain: r.value }, pageOf(r));
+        });
+        $('so-aimodel').replaceChildren(...(state.aiModels || []).map((m) => el('option', { value: m.id, text: m.name })));
+        $('so-aimodel').value = cfg.aiModel;
+        drawAiKey();
         $('so-glowcolor').value = cfg.glowColor;
         $('so-glowcolor').oninput = () => save({ glowColor: $('so-glowcolor').value }, pageOf($('so-glowcolor')));
         drawFaces();

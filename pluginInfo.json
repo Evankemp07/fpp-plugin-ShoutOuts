@@ -2,19 +2,25 @@
 	"repoName": "fpp-plugin-ShoutOuts",
 	"name": "Shout Outs",
 	"author": "Evankemp07",
-	"description": "Queue spoken shout-outs (\"Merry Christmas to the Smith family!\") that play between the songs of your show, with your singing trees, pumpkins or other faces mouthing the words. You type the message on the plugin's page, or send it to your own Telegram bot; ElevenLabs reads it aloud, and the plugin works out the mouth shapes from when each letter is spoken and makes a short FPP sequence for your faces. Faces come from your xLights layout, so it works with any face that has a node-range face definition.",
+	"description": "Queue spoken shout-outs (\"Merry Christmas to the Smith family!\") that play between the songs of your show, with your singing trees, pumpkins or other faces mouthing the words. You type the message on the plugin's page or send it to your own Telegram bot, or just say what it should do (\"welcome the Johnson family\") and Claude writes it; ElevenLabs reads it aloud, and the plugin works out the mouth shapes from when each letter is spoken and makes a short FPP sequence for your faces. Faces come from your xLights layout, so it works with any face that has a node-range face definition.",
 	"homeURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts",
 	"srcURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts.git",
 	"bugURL": "https://github.com/Evankemp07/fpp-plugin-ShoutOuts/issues",
 	"allowUpdates": 1,
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
-		"summary": "Sends the text of each shout-out you type to ElevenLabs, which reads it aloud, and plays the result on your show between songs. Optionally reads shout-outs sent to your own Telegram bot from chats you've paired.",
+		"summary": "Sends the text of each shout-out to ElevenLabs, which reads it aloud, and plays the result on your show between songs. Optionally sends your instructions to Anthropic's Claude to write shout-outs, and reads shout-outs sent to your own Telegram bot from chats you've paired.",
 		"sends": [
 			{
 				"to": "api.elevenlabs.io",
 				"what": "your ElevenLabs API key, the text of each shout-out, and the voice and voice settings you picked; and, when the page opens its settings, requests for your voices, models and character usage",
 				"why": "to turn each shout-out into speech, with the time each letter is spoken (for the mouth)",
+				"alwaysOn": false
+			},
+			{
+				"to": "api.anthropic.com",
+				"what": "your Claude API key, the instruction you give for a shout-out (e.g. \"welcome the Johnson family\"), and the show name, speaker and style notes from the AI writer settings",
+				"why": "to have Claude write a shout-out from your instruction, only when you use the AI writer",
 				"alwaysOn": false
 			},
 			{
@@ -53,7 +59,7 @@
 			}
 		],
 		"closedCode": false,
-		"other": "Anyone who can open this player's web pages can add shout-outs (which use your ElevenLabs characters), play them, change the plugin's settings, pair a Telegram chat, or replace the ElevenLabs key or the bot token, the same as other FPP settings. The key and token are never shown again once saved. Telegram chats you haven't paired can't make shout-outs."
+		"other": "Anyone who can open this player's web pages can add shout-outs (which use your ElevenLabs characters), play them, change the plugin's settings, pair a Telegram chat, have Claude write shout-outs (on your Anthropic account), or replace the ElevenLabs key, Claude key or bot token, the same as other FPP settings. Keys and tokens are never shown again once saved. Telegram chats you haven't paired can't make shout-outs."
 	},
 	"versions": [
 		{

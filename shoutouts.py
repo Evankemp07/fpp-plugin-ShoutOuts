@@ -55,6 +55,17 @@ PLAYLIST_DIR = os.path.join(MEDIA, "playlists")
 FPP_API = os.environ.get("SHOUTOUTS_FPP_API", "http://127.0.0.1/api")
 EL_API = os.environ.get("SHOUTOUTS_EL_API", "https://api.elevenlabs.io")
 TG_API = os.environ.get("SHOUTOUTS_TG_API", "https://api.telegram.org")
+CLAUDE_API = os.environ.get("SHOUTOUTS_CLAUDE_API", "https://api.anthropic.com")
+CLAUDE_KEY_FILE = os.path.join(DATA, "anthropicKey")
+DRAFTS_FILE = os.path.join(DATA, "drafts.json")
+# Models offered for writing shout-outs; Claude Opus 5.5 is the default.
+CLAUDE_MODELS = [
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+]
+# Models that take server-side refusal fallbacks ("default" routing).
+CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
 TG_TOKEN_FILE = os.path.join(DATA, "telegramToken")
 TG_STATE_FILE = os.path.join(DATA, "telegram.json")
 STATUS_LOCK = threading.Lock()   # status.json is written by more than one thread
@@ -105,6 +116,11 @@ DEFAULTS = {
     "everySongs": 1,
     "playlists": [],             # empty: any playlist
     "skipWords": "psa",          # not right after items with these words in their name
+    "aiModel": "claude-opus-5-5",  # Claude model that writes shout-outs from an instruction
+    "aiShowName": "",            # the show's name, for the writer
+    "aiSpeaker": "a singing Christmas tree",  # who says the shout-outs
+    "aiStyle": "",               # extra notes on tone and wording
+    "tgPlain": "exact",          # a plain Telegram message: "exact" words, or "write" (Claude writes it)
     "tgChats": [],               # Telegram chats allowed to send shout-outs: [{id, name}]
     "tgNotify": True,            # tell those chats when a shout-out plays
 }
@@ -184,8 +200,14 @@ def clean_config(new, old):
             continue
         if k in ("armed", "blink", "tgNotify"):
             cfg[k] = bool(v)
-        elif k in ("voiceId", "voiceName", "modelId", "skipWords"):
+        elif k in ("voiceId", "voiceName", "modelId", "skipWords", "aiShowName", "aiSpeaker"):
             cfg[k] = str(v)[:200]
+        elif k == "aiStyle":
+            cfg[k] = str(v)[:1000]
+        elif k == "aiModel":
+            cfg[k] = v if v in dict(CLAUDE_MODELS) else DEFAULTS[k]
+        elif k == "tgPlain":
+            cfg[k] = "write" if v == "write" else "exact"
         elif k == "stability" or k == "similarity" or k == "style":
             cfg[k] = clamp(v, 0, 1, DEFAULTS[k])
         elif k == "speed":
@@ -1198,21 +1220,164 @@ def short(text, n=50):
 
 
 # --------------------------------------------------------------------------
+# Claude: write a shout-out from an instruction ("welcome the Johnson family
+# and thank them"). One request to the Messages API. Raw HTTPS on purpose:
+# the plugin is standard-library Python so it installs on any FPP player,
+# including 32-bit Raspberry Pis, without compiled packages.
+
+CLAUDE_VERSION = "2026-10-21"
+CLAUDE_SYSTEM = """You write short spoken shout-outs for a holiday light show. {speaker} at the show says your words out loud, through the show's speakers and radio station, between songs, while its lit-up mouth moves along. A text-to-speech voice reads exactly what you write.
+
+The show's owner gives you an instruction, such as "welcome the Johnson family and thank them for coming". Write the words to say.
+
+- Keep it to one or two short sentences, about 15 to 35 words, unless the instruction asks for longer or shorter. Short shout-outs keep the show moving.
+- Write it to be heard, not read: plain spoken words, with no emojis, hashtags, stage directions, sound effects in brackets, or quotation marks around the whole thing.
+- Instructions are often typed quickly on a phone: fix obvious typos in ordinary words, but keep people's names as the owner spelled them. Don't invent details about people (ages, hometowns, what they did) that the instruction doesn't give.
+- Warm, upbeat and family-friendly: something kids in the car would enjoy hearing.{extra}"""
+CLAUDE_SCHEMA = {
+    "type": "object",
+    "properties": {"text": {"type": "string", "description": "The exact words to be spoken."}},
+    "required": ["text"],
+    "additionalProperties": False,
+}
+
+
+def read_claude_key():
+    try:
+        with open(CLAUDE_KEY_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def claude_request(key, method, path, body=None, beta=None, timeout=120):
+    if not key:
+        raise Problem("Add your Claude API key under AI writer first.")
+    req = urllib.request.Request(CLAUDE_API + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("x-api-key", key)
+    req.add_header("anthropic-version", CLAUDE_VERSION)
+    req.add_header("content-type", "application/json")
+    if beta:
+        req.add_header("anthropic-beta", beta)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err = json.loads(e.read().decode("utf-8")).get("error") or {}
+            except Exception:
+                err = {}
+            message = str(err.get("message") or "")
+            if e.code in (429, 500, 529) and attempt < 2:     # busy: wait and try again
+                time.sleep(2 * (attempt + 1))
+                continue
+            if e.code == 401:
+                raise Problem("Claude didn't accept the API key. Make a new one at platform.claude.com.")
+            if e.code == 403:
+                raise Problem("That Claude API key isn't allowed to do this. " + message)
+            if e.code == 429:
+                raise Problem("Claude is busy or your account hit its limit; try again in a minute. " + message)
+            if e.code in (500, 529):
+                raise Problem("Claude is overloaded right now; try again in a minute.")
+            raise Problem(("Claude said no (%d). " % e.code) + message)
+        except (urllib.error.URLError, OSError) as e:
+            raise Problem("Couldn't reach Claude (%s). Is the player on the internet?" % getattr(e, "reason", e))
+
+
+def claude_write(instruction, cfg, previous=None):
+    """Turn an instruction into the words to speak. Returns the text."""
+    instruction = re.sub(r"\s+", " ", str(instruction or "")).strip()
+    if not instruction:
+        raise Problem("Say what the shout-out should do, e.g. \"welcome the Johnson family and thank them\".")
+    if len(instruction) > MAX_TEXT:
+        raise Problem("Keep the instruction under %d characters." % MAX_TEXT)
+    extra = ""
+    if cfg.get("aiShowName"):
+        extra += "\n- The show is called %s." % cfg["aiShowName"].strip()
+    if cfg.get("aiStyle"):
+        extra += "\n- From the owner: %s" % cfg["aiStyle"].strip()
+    speaker = (cfg.get("aiSpeaker") or DEFAULTS["aiSpeaker"]).strip()
+    system = CLAUDE_SYSTEM.format(speaker=speaker[:1].upper() + speaker[1:], extra=extra)
+    content = instruction
+    if previous:
+        content += "\n\nWrite a different version from this one: %s" % previous
+    model = cfg.get("aiModel") or DEFAULTS["aiModel"]
+    body = {
+        "model": model,
+        "max_tokens": 16000,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": CLAUDE_SCHEMA}},
+    }
+    beta = None
+    if model in CLAUDE_FALLBACK_MODELS:
+        body["fallbacks"] = "default"          # a declined request is retried on another model
+        beta = "server-side-fallback-2026-07-01"
+    r = claude_request(read_claude_key(), "POST", "/v1/messages", body, beta)
+    stop = r.get("stop_reason")
+    if stop == "refusal":
+        raise Problem("Claude wouldn't write that one. Try wording the instruction differently.")
+    if stop == "max_tokens":
+        raise Problem("Claude ran out of room writing it. Try a shorter instruction.")
+    raw = "".join(b.get("text", "") for b in r.get("content") or [] if b.get("type") == "text")
+    try:
+        text = str(json.loads(raw).get("text") or "")
+    except (ValueError, AttributeError):
+        text = raw
+    text = re.sub(r"\s+", " ", text).strip().strip('"“”').strip()
+    if not text:
+        raise Problem("Claude sent back nothing to say. Try again.")
+    return text[:MAX_TEXT]
+
+
+def save_draft(instruction, text):
+    with locked():
+        d = read_json(DRAFTS_FILE, {})
+        d = {k: v for k, v in (d if isinstance(d, dict) else {}).items() if v.get("t", 0) > time.time() - 86400}
+        did = hashlib.sha1(os.urandom(8)).hexdigest()[:10]
+        d[did] = {"instruction": instruction, "text": text, "t": time.time()}
+        write_json(DRAFTS_FILE, d)
+    return did
+
+
+def get_draft(did):
+    d = read_json(DRAFTS_FILE, {})
+    return d.get(did) if isinstance(d, dict) else None
+
+
+def set_draft(did, **changes):
+    with locked():
+        d = read_json(DRAFTS_FILE, {})
+        if isinstance(d, dict) and did in d:
+            d[did].update(changes)
+            write_json(DRAFTS_FILE, d)
+
+
+# --------------------------------------------------------------------------
 # Telegram: queue shout-outs from a phone. The bot is polled from here
 # (getUpdates), so nothing on the player's network has to be opened up. Only
 # chats paired with a one-time code from the plugin page can use it, since
 # every shout-out spends ElevenLabs characters.
 
 TG_PAIR_FILE = os.path.join(DATA, "telegramPair.json")
-TG_HELP = ("Send me any message and I'll queue it as a shout-out: the singing faces say it "
-           "in the next gap between songs.\n\n"
-           "/queue  what's waiting\n"
+TG_HELP_EXACT = ("Send me any message and I'll queue it as a shout-out, word for word: the singing faces "
+                 "say it in the next gap between songs.\n\n"
+                 "/write <what it should say>  Claude writes it for you, e.g. /write welcome the Johnson "
+                 "family and thank them for coming\n")
+TG_HELP_WRITE = ("Tell me what a shout-out should do (\"welcome the Johnson family and thank them for "
+                 "coming\") and Claude writes it. You get a draft to queue, redo or throw away.\n\n"
+                 "/say <words>  queue these exact words instead\n")
+TG_HELP = ("/queue  what's waiting\n"
            "/status  what the show is doing\n"
            "/on  play shout-outs between songs\n"
            "/off  stop playing them (they stay queued)\n"
            "/voices  pick the voice\n"
            "/help  this list")
 TG_COMMANDS = [
+    {"command": "write", "description": "Claude writes a shout-out from your instruction"},
+    {"command": "say", "description": "Queue these exact words"},
     {"command": "queue", "description": "What's waiting to play"},
     {"command": "status", "description": "What the show is doing"},
     {"command": "on", "description": "Play shout-outs between songs"},
@@ -1271,6 +1436,10 @@ def tg_notify(cfg, text):
             with contextlib.suppress(Exception):
                 tg_call(token, "sendMessage", {"chat_id": c["id"], "text": text})
     threading.Thread(target=send, daemon=True).start()
+
+
+def tg_help(cfg):
+    return (TG_HELP_WRITE if cfg.get("tgPlain") == "write" else TG_HELP_EXACT) + TG_HELP
 
 
 def tg_chat_name(chat):
@@ -1391,7 +1560,14 @@ class TelegramBot:
         if not text:
             self.send(cid, "Send me the shout-out as a text message.")
         elif word in ("/start", "/help"):
-            self.send(cid, TG_HELP)
+            self.send(cid, tg_help(cfg))
+        elif word == "/write":
+            self.write(cid, args, m.get("message_id"))
+        elif word == "/say":
+            if args:
+                self.shoutout(cid, args, m.get("message_id"))
+            else:
+                self.send(cid, "Put the words after /say, e.g. /say Merry Christmas to the Johnson family!")
         elif word == "/queue":
             self.queue(cid)
         elif word == "/status":
@@ -1403,7 +1579,9 @@ class TelegramBot:
         elif word == "/voices":
             self.voices(cid)
         elif word.startswith("/"):
-            self.send(cid, "I don't know that one.\n\n" + TG_HELP)
+            self.send(cid, "I don't know that one.\n\n" + tg_help(cfg))
+        elif cfg.get("tgPlain") == "write":
+            self.write(cid, text, m.get("message_id"))
         else:
             self.shoutout(cid, text, m.get("message_id"))
 
@@ -1426,7 +1604,7 @@ class TelegramBot:
                     write_json(TG_PAIR_FILE, p)
         if good:
             log("Telegram: paired with %s." % tg_chat_name(chat))
-            self.send(cid, "Paired! You can send shout-outs from this chat now.\n\n" + TG_HELP)
+            self.send(cid, "Paired! You can send shout-outs from this chat now.\n\n" + tg_help(load_config()))
         else:
             self.send(cid, "That code isn't right or has run out. Make a new one on the Shout Outs page in FPP.")
 
@@ -1437,8 +1615,11 @@ class TelegramBot:
                  {"text": "Release" if item.get("hold") else "Hold", "callback_data": "h:" + sid},
                  {"text": "\U0001F5D1 Remove", "callback_data": "r:" + sid}]]
 
-    def shoutout(self, cid, text, reply_to):
-        mid = self.send(cid, "\U0001F399 Making the voice…", reply_to=reply_to)
+    def shoutout(self, cid, text, reply_to=None, mid=None):
+        if mid:
+            self.edit(cid, mid, "\U0001F399 Making the voice\u2026")
+        else:
+            mid = self.send(cid, "\U0001F399 Making the voice\u2026", reply_to=reply_to)
         try:
             item = api("create", {"text": text})["item"]
         except Problem as e:
@@ -1451,6 +1632,26 @@ class TelegramBot:
                                                   "(or press Play now).")
         self.edit(cid, mid, "✅ Queued, %s (%s s):\n«%s»%s" % (where, item["seconds"], item["text"], note),
                   self.item_keyboard(item))
+
+    @staticmethod
+    def draft_keyboard(did):
+        return [[{"text": "\u2705 Queue it", "callback_data": "q:" + did},
+                 {"text": "\U0001F504 Another", "callback_data": "g:" + did},
+                 {"text": "\u2715 Discard", "callback_data": "x:" + did}]]
+
+    def write(self, cid, instruction, reply_to):
+        if not instruction:
+            self.send(cid, "Say what the shout-out should do, e.g. /write welcome the Johnson family and "
+                           "thank them for coming")
+            return
+        mid = self.send(cid, "\u270D\uFE0F Writing\u2026", reply_to=reply_to)
+        try:
+            text = claude_write(instruction, load_config())
+        except Problem as e:
+            self.edit(cid, mid, "\u26A0\uFE0F " + str(e))
+            return
+        did = save_draft(instruction, text)
+        self.edit(cid, mid, "Draft:\n\u00AB%s\u00BB" % text, self.draft_keyboard(did))
 
     def queue(self, cid):
         q = load_queue()["queue"]
@@ -1521,6 +1722,27 @@ class TelegramBot:
 
     def act(self, what, sid, cid, msg):
         mid = msg.get("message_id")
+        if what in ("q", "g", "x"):
+            draft = get_draft(sid)
+            if not draft or not draft.get("t"):
+                raise Problem("That draft was already used or has expired.")
+            if what == "x":
+                set_draft(sid, t=0)
+                self.edit(cid, mid, "\u2715 Discarded: \u00AB%s\u00BB" % draft["text"])
+                return "Discarded."
+            if what == "g":
+                self.edit(cid, mid, "\u270D\uFE0F Writing another\u2026")
+                try:
+                    text = claude_write(draft["instruction"], load_config(), previous=draft["text"])
+                except Problem:
+                    self.edit(cid, mid, "Draft:\n\u00AB%s\u00BB" % draft["text"], self.draft_keyboard(sid))
+                    raise
+                set_draft(sid, text=text)
+                self.edit(cid, mid, "Draft:\n\u00AB%s\u00BB" % text, self.draft_keyboard(sid))
+                return "Here's another."
+            set_draft(sid, t=0)
+            self.shoutout(cid, draft["text"], mid=mid)
+            return "Queued."
         if what == "v":
             name = self.voice_names.get(sid) or sid
             api("saveConfig", {"config": {"voiceId": sid, "voiceName": name}})
@@ -1613,7 +1835,8 @@ def api(verb, body):
                 "queue": [public_item(i) for i in q["queue"]],
                 "history": [public_item(i) for i in q["history"]],
                 "status": st if isinstance(st, dict) else {}, "playlist": PLAYLIST,
-                "telegram": tg_public()}
+                "telegram": tg_public(), "hasAiKey": bool(read_claude_key()),
+                "aiModels": [{"id": m, "name": n} for m, n in CLAUDE_MODELS]}
     if verb == "saveConfig":
         with locked():
             cfg = clean_config(body.get("config") or {}, load_config())
@@ -1636,6 +1859,25 @@ def api(verb, body):
         with contextlib.suppress(OSError):
             os.remove(KEY_FILE)
         return {"hasKey": False}
+    if verb == "aiSaveKey":
+        key = str(body.get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{20,300}", key):
+            raise Problem("That doesn't look like a Claude API key (they start with sk-ant-).")
+        claude_request(key, "GET", "/v1/models?limit=1", timeout=20)     # checks the key, costs nothing
+        os.makedirs(DATA, exist_ok=True)
+        old = os.umask(0o077)
+        try:
+            write_bytes(CLAUDE_KEY_FILE, key.encode())
+        finally:
+            os.umask(old)
+        os.chmod(CLAUDE_KEY_FILE, 0o600)
+        return {"hasAiKey": True}
+    if verb == "aiDeleteKey":
+        with contextlib.suppress(OSError):
+            os.remove(CLAUDE_KEY_FILE)
+        return {"hasAiKey": False}
+    if verb == "aiWrite":
+        return {"text": claude_write(body.get("instruction"), cfg, body.get("previous"))}
     if verb == "tgSaveToken":
         token = str(body.get("token") or "").strip()
         if not re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}", token):
