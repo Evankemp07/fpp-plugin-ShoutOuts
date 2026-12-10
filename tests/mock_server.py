@@ -201,6 +201,7 @@ class FakeTelegram:
 
 
 TG = FakeTelegram()
+EL_LOG = []
 CLAUDE_KEY = "sk-ant-api03-localtestkey0123456789"
 CLAUDE_LOG = []
 
@@ -363,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/claude/"):
             code, answer = fake_claude({k.lower(): v for k, v in self.headers.items()}, p[len("/claude"):] + ("?" + u.query if u.query else ""), {})
             return self.send(code, answer)
+        if p == "/mock/el/log":
+            return self.send(200, EL_LOG[-10:])
         if p == "/mock/claude/log":
             return self.send(200, CLAUDE_LOG[-10:])
         if p == "/mock/tg/out":
@@ -403,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("xi-api-key", "") != "test_key_local_0123456789":
                 return self.send(401, {"detail": {"status": "invalid_api_key", "message": "Invalid API key"}})
             import base64
+            EL_LOG.append(b)
             raw, align = fake_speech(b.get("text", ""))
             return self.send(200, {"audio_base64": base64.b64encode(raw).decode(), "alignment": align, "normalized_alignment": align})
         self.send(404, {"ok": False})

@@ -351,7 +351,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
           <div class="w-stack">
             <label for="so-model">Model</label>
             <select id="so-model" data-key="modelId"></select>
-            <span class="w-sub">Multilingual v2 sounds most natural; Flash and Turbo are faster and cost less.</span>
+            <span class="w-sub">ElevenLabs recommends Eleven v4: it handles names and numbers best. Flash models are faster and cost less. After changing it, use Redo voice on a queued shout-out to hear the difference.</span>
           </div>
           <div class="w-cols">
             <div class="w-stack"><span class="w-label">Stability <span class="w-sub" data-show="stability"></span></span><input type="range" min="0" max="1" step="0.05" data-key="stability"><span class="w-sub">Low: more expressive. High: steadier.</span></div>
@@ -360,6 +360,17 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             <div class="w-stack"><span class="w-label">Speed <span class="w-sub" data-show="speed"></span></span><input type="range" min="0.7" max="1.2" step="0.05" data-key="speed"></div>
             <div class="w-stack"><span class="w-label">Volume <span class="w-sub" data-show="levelDb"></span></span><input type="range" min="-30" max="-8" step="1" data-key="levelDb"><span class="w-sub">-16 suits most shows. Raise it if songs drown it out on the radio.</span></div>
           </div>
+        
+          <h2>Pronunciations</h2>
+          <p class="w-sub" style="max-width:760px">When the voice says a name wrong, write how it should sound. Every shout-out uses these respellings when its voice is made; the text you see stays as you typed it. Then press Redo voice on the shout-out.</p>
+          <table class="w-table"><thead><tr><th>Word or name</th><th>Say it like</th><th></th></tr></thead><tbody id="so-pronlist"></tbody></table>
+          <div class="w-empty" id="so-pronempty" style="padding-top:4px">None yet. Examples: Diffenderfer → Diff-en-der-fer, Lainey → Lay-nee, Siobhan → Shi-vawn.</div>
+          <div class="w-row" style="max-width:760px">
+            <input type="text" id="so-pronword" placeholder="Diffenderfer" style="flex:1; min-width:140px">
+            <input type="text" id="so-pronsay" placeholder="Diff-en-der-fer" style="flex:1; min-width:140px">
+            <button type="button" class="w-btn w-accent" id="so-pronadd" style="min-width:80px">Add</button>
+          </div>
+          <p class="w-sub" style="max-width:760px; margin-top:8px">Tips: split it into syllables with hyphens, spell sounds plainly (Kay-lee, not Kaylee), and use capitals for the stressed part (DIFF-en-der-fer). With Eleven v4 you can also give IPA between slashes, like /ˈdɪfəndɚfɚ/.</p>
         </section>
 
         <!-- AI writer -->
@@ -774,9 +785,10 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             list.append(el('li', { class: 'w-item', 'data-state': it.state, 'data-hold': String(!!it.hold) },
                 el('div', { class: 'w-text' },
                     el('div', { class: 'w-words', text: it.text }),
-                    el('div', { class: 'w-sub', text: [label, it.voiceName, seconds(it.seconds)].filter(Boolean).join('  ·  ') })),
+                    el('div', { class: 'w-sub', text: [label, it.voiceName, seconds(it.seconds), it.takes > 1 ? 'take ' + it.takes : '', it.spoken ? 'says: ' + it.spoken : ''].filter(Boolean).join('  ·  ') })),
                 el('div', { class: 'w-actions' },
                     iconBtn('play', 'Listen and watch the face', () => preview(it.id)),
+                    iconBtn('redo', 'Redo voice: a new take with the current voice settings and pronunciations (uses ElevenLabs characters)', () => redo(it.id), busy),
                     textBtn('Play now', 'Pause the song, play this, then carry on', () => act('playNow', it.id), busy),
                     textBtn(it.hold ? 'Release' : 'Hold', it.hold ? 'Let it play at the next break' : "Keep it, but don't play it yet", () => act('hold', it.id, { hold: !it.hold }), busy),
                     iconBtn('up', 'Earlier', () => act('move', it.id, { dir: 'up' }), busy || i === 0),
@@ -809,6 +821,47 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         b.disabled = !!disabled;
         return b;
     }
+
+    async function redo(id) {
+        toast('Making a new take\u2026');
+        try {
+            await call('redo', { id });
+            toast('New take ready. Press \u25B6 to hear it.');
+            loadUsage();
+        } catch (e) { tell("Couldn't redo it", e.message); }
+        refresh();
+    }
+
+    // Pronunciations
+    function drawPronunciations() {
+        const body = $('so-pronlist');
+        const rules = cfg.pronounce || [];
+        const shown = JSON.stringify(rules);
+        if (body.dataset.shown === shown) return;
+        body.dataset.shown = shown;
+        body.replaceChildren(...rules.map((r, i) => el('tr', {},
+            el('td', { text: r.word }), el('td', { text: r.say }),
+            el('td', { style: 'text-align:right' }, iconBtn('delete', 'Remove this pronunciation', () => {
+                const list = cfg.pronounce.slice();
+                list.splice(i, 1);
+                save({ pronounce: list }, pageOf(body));
+                drawPronunciations();
+            })))));
+        $('so-pronempty').hidden = rules.length > 0;
+    }
+    $('so-pronadd').addEventListener('click', () => {
+        const word = $('so-pronword').value.trim();
+        const say = $('so-pronsay').value.trim();
+        if (!word) { $('so-pronword').focus(); return; }
+        if (!say) { $('so-pronsay').focus(); return; }
+        const list = (cfg.pronounce || []).filter((r) => r.word.toLowerCase() !== word.toLowerCase());
+        list.push({ word, say });
+        save({ pronounce: list }, pageOf($('so-pronadd')));
+        $('so-pronword').value = $('so-pronsay').value = '';
+        drawPronunciations();
+        $('so-pronword').focus();
+    });
+    $('so-pronsay').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('so-pronadd').click(); });
 
     async function act(verb, id, extra) {
         try {
@@ -1001,6 +1054,7 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
         $('so-aimodel').replaceChildren(...(state.aiModels || []).map((m) => el('option', { value: m.id, text: m.name })));
         $('so-aimodel').value = cfg.aiModel;
         drawAiKey();
+        drawPronunciations();
         $('so-glowcolor').value = cfg.glowColor;
         $('so-glowcolor').oninput = () => save({ glowColor: $('so-glowcolor').value }, pageOf($('so-glowcolor')));
         drawFaces();
@@ -1085,7 +1139,9 @@ html[data-bs-theme=dark] #shoutouts, #shoutouts.w-dark {
             const sel = $('so-model');
             sel.replaceChildren();
             if (!models.some((m) => m.id === cfg.modelId)) models.unshift({ id: cfg.modelId, name: cfg.modelId });
-            models.forEach((m) => sel.append(el('option', { value: m.id, text: m.name || m.id })));
+            const rank = (m) => (m.id === 'eleven_v4' ? 0 : 1);
+            models.sort((a, b) => rank(a) - rank(b));
+            models.forEach((m) => sel.append(el('option', { value: m.id, text: (m.name || m.id) + (m.id === 'eleven_v4' ? ' (recommended)' : '') })));
             sel.value = cfg.modelId;
             sel.onchange = () => save({ modelId: sel.value }, pageOf(sel));
         } catch (e) { /* the voices call reports problems */ }

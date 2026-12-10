@@ -88,6 +88,12 @@ Open **Status/Control → Shout Outs**.
 - **Played** keeps the last 100, with **Queue again**.
 - The dot by each one: blue queued, yellow plays after this song, green playing, hollow held, red problem.
 
+## Better pronunciation
+
+- **Model:** on **Voice**, pick **Eleven v4** (marked recommended); ElevenLabs says it handles names and numbers best. Multilingual v2 is the older default.
+- **Pronunciations:** on **Voice**, add a word and how to say it ("Diffenderfer" → "Diff-en-der-fer", "Lainey" → "Lay-nee"). Every shout-out's voice is made with these respellings; the text you see stays as typed, and the mouth follows the respelled sounds. Split names into syllables with hyphens and capitalise the stressed part. With Eleven v4 you can also give IPA between slashes, like `/ˈdɪfəndɚfɚ/`.
+- **Redo voice** (the ↻ button on a queued shout-out, or 🔁 in Telegram) makes a fresh take with the current model, settings and pronunciations. Takes vary, so redo one that sounds off. Each take uses ElevenLabs characters.
+
 ## AI writer (Claude)
 
 Instead of typing a shout-out word for word, say what it should do, like "welcome the Johnson family to the light show and thank them", and Claude writes it.

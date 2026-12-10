@@ -101,6 +101,7 @@ DEFAULTS = {
     "style": 0.0,
     "speed": 1.0,
     "levelDb": -16,              # voice loudness (RMS, dBFS); songs are usually -12 to -9
+    "pronounce": [],             # [{word, say}]: respellings sent to ElevenLabs in place of the word
     "faces": [],                 # [{model, xlModel, faceName, parts{}, layout{}}]
     "colors": {"outline": "#00ff00", "outline2": "#804040", "eyes": "#ffffff", "mouth": "#ff0000"},
     "brightness": 100,
@@ -241,6 +242,15 @@ def clean_config(new, old):
             cfg[k] = colors
         elif k == "faces":
             cfg[k] = clean_faces(v)
+        elif k == "pronounce":
+            rules = []
+            for r in v if isinstance(v, list) else []:
+                if isinstance(r, dict):
+                    word = re.sub(r"\s+", " ", str(r.get("word") or "")).strip()[:60]
+                    say = re.sub(r"\s+", " ", str(r.get("say") or "")).strip()[:120]
+                    if word and say:
+                        rules.append({"word": word, "say": say})
+            cfg[k] = rules[:300]
         elif k == "tgChats":
             chats = []
             for c in v if isinstance(v, list) else []:
@@ -397,15 +407,32 @@ def el_usage(key):
             "tier": r.get("tier"), "resets": r.get("next_character_count_reset_unix")}
 
 
+def apply_pronunciations(text, cfg):
+    """Swap in the respellings from the Voice page ("Diffenderfer" -> "Diff-en-der-fer").
+    Whole words, any capitalisation; longer entries first so "St. Nick" wins over "St."."""
+    rules = sorted(cfg.get("pronounce") or [], key=lambda r: -len(r["word"]))
+    if not rules:
+        return text
+    pattern = re.compile("|".join(r"(?<!\w)%s(?!\w)" % re.escape(r["word"]) for r in rules), re.IGNORECASE)
+    say = {r["word"].lower(): r["say"] for r in rules}
+    return pattern.sub(lambda m: say.get(m.group(0).lower(), m.group(0)), text)
+
+
 def el_speak(key, text, voice_id, cfg):
+    model = cfg["modelId"] or DEFAULTS["modelId"]
+    stability = cfg["stability"]
+    if model.startswith("eleven_v3"):
+        stability = min((0.0, 0.5, 1.0), key=lambda x: abs(x - stability))   # v3's three settings
     body = {
         "text": text,
-        "model_id": cfg["modelId"] or DEFAULTS["modelId"],
+        "model_id": model,
         "voice_settings": {
-            "stability": cfg["stability"], "similarity_boost": cfg["similarity"],
+            "stability": stability, "similarity_boost": cfg["similarity"],
             "style": cfg["style"], "use_speaker_boost": True, "speed": cfg["speed"],
         },
     }
+    if model.startswith("eleven_flash"):
+        body["apply_text_normalization"] = "on"   # off by default on Flash: numbers read as digits
     r = el_request("/v1/text-to-speech/%s/with-timestamps" % urllib.parse.quote(voice_id, safe=""),
                    key, "POST", body, {"output_format": "pcm_24000"}, timeout=120)
     audio = base64.b64decode((r or {}).get("audio_base64") or "")
@@ -554,6 +581,11 @@ def mouth_track(align, samples):
         ph = segs[k][2] if k >= 0 and segs[k][0] <= t < segs[k][1] else None
         if env[f] < quiet:
             track.append(REST)
+            continue
+        if not segs:
+            # No letter timings came back: open the mouth by how loud the voice is.
+            level = env[f] / ref if ref else 0
+            track.append(PHONEMES.index("etc" if level < 0.35 else "E" if level < 0.6 else ("AI" if f // 6 % 2 else "O")))
             continue
         if ph is None:
             ph = last if (last and t - last_t < 0.12) else "etc"
@@ -891,19 +923,33 @@ def make_shoutout(text, voice_id, voice_name, cfg):
         voice_id, voice_name = cfg["voiceId"], cfg["voiceName"]
     if not voice_id:
         raise Problem("Pick a voice under Settings first.")
-    raw, align = el_speak(read_key(), text, voice_id, cfg)
-    samples = pcm_samples(raw)
-    track = mouth_track(align, samples)
     item = {
         "id": new_id(), "text": text, "voiceId": voice_id, "voiceName": voice_name or "",
-        "modelId": cfg["modelId"], "created": int(time.time()),
-        "seconds": round(len(samples) / RATE, 2), "chars": len(text),
-        "track": "".join(str(v) for v in track), "state": "queued", "hold": False,
+        "created": int(time.time()), "chars": len(text), "state": "queued", "hold": False,
     }
+    make_voice(item, cfg)
+    return item
+
+
+def make_voice(item, cfg):
+    """(Re)make a shout-out's voice and mouth: ElevenLabs speaks the text with
+    the current respellings, model and voice settings."""
+    spoken = apply_pronunciations(item["text"], cfg)
+    raw, align = el_speak(read_key(), spoken, item["voiceId"], cfg)
+    samples = pcm_samples(raw)
+    track = mouth_track(align, samples)
     os.makedirs(CLIPS, exist_ok=True)
+    for old in os.listdir(CLIPS):                       # cached processed audio of an older take
+        if old.startswith(item["id"] + ".") and old.endswith(".wav"):
+            os.remove(os.path.join(CLIPS, old))
     write_bytes(os.path.join(CLIPS, item["id"] + ".pcm"), raw)
     write_json(os.path.join(CLIPS, item["id"] + ".align.json"), align)
-    return item
+    item.update(seconds=round(len(samples) / RATE, 2), track="".join(str(v) for v in track),
+                modelId=cfg["modelId"], takes=item.get("takes", 0) + 1)
+    if spoken != item["text"]:
+        item["spoken"] = spoken
+    else:
+        item.pop("spoken", None)
 
 
 def full_track(item, cfg, n_frames):
@@ -1613,7 +1659,8 @@ class TelegramBot:
         sid = item["id"]
         return [[{"text": "▶ Play now", "callback_data": "p:" + sid},
                  {"text": "Release" if item.get("hold") else "Hold", "callback_data": "h:" + sid},
-                 {"text": "\U0001F5D1 Remove", "callback_data": "r:" + sid}]]
+                 {"text": "\U0001F5D1 Remove", "callback_data": "r:" + sid}],
+                [{"text": "\U0001F501 Redo voice", "callback_data": "n:" + sid}]]
 
     def shoutout(self, cid, text, reply_to=None, mid=None):
         if mid:
@@ -1766,6 +1813,9 @@ class TelegramBot:
             item["hold"] = not item.get("hold")
             self.refresh_buttons(cid, msg, item)
             return "Held: it won't play until you release it." if item["hold"] else "Released: it plays at the next break."
+        if what == "n":
+            api("redo", {"id": sid})
+            return "New take ready. Press Play now to hear it on the show, or \u25B6 on the plugin page."
         if what == "r":
             api("remove", {"id": sid})
             self.refresh_buttons(cid, msg, None, sid)
@@ -1777,7 +1827,7 @@ class TelegramBot:
         kb = (msg.get("reply_markup") or {}).get("inline_keyboard") or []
         text = msg.get("text") or ""
         sid = item["id"] if item else removed
-        if len(kb) == 1 and any(b.get("callback_data", "").endswith(":" + sid) for b in kb[0]):
+        if kb and all(b.get("callback_data", "").endswith(":" + sid) for row in kb for b in row):
             if item:
                 kb = self.item_keyboard(item)
             else:
@@ -1823,7 +1873,7 @@ def daemon_running():
 
 def public_item(it):
     return {k: it.get(k) for k in ("id", "text", "voiceName", "seconds", "chars", "state", "hold",
-                                   "created", "played", "error")}
+                                   "created", "played", "error", "spoken", "takes", "modelId")}
 
 
 def api(verb, body):
@@ -1922,6 +1972,29 @@ def api(verb, body):
             q["queue"].append(item)
             save_queue(q)
         return {"item": public_item(item)}
+    if verb == "redo":
+        q = load_queue()
+        item = next((it for it in q["queue"] if it["id"] == body.get("id")), None)
+        if not item:
+            raise Problem("That shout-out isn't in the queue.")
+        if item.get("state") in ("next", "playing"):
+            raise Problem("It's lined up to play or playing; redo it after it plays (Queue again).")
+        if not item.get("voiceId"):
+            item["voiceId"] = cfg["voiceId"]
+        fresh = dict(item)
+        make_voice(fresh, cfg)
+        with locked():
+            q = load_queue()
+            cur = next((it for it in q["queue"] if it["id"] == fresh["id"]), None)
+            if not cur:
+                raise Problem("It was removed while the new take was being made.")
+            for k in ("seconds", "track", "modelId", "takes", "spoken", "voiceId"):
+                if k in fresh:
+                    cur[k] = fresh[k]
+                else:
+                    cur.pop(k, None)
+            save_queue(q)
+        return {"item": public_item(cur)}
     if verb == "preview":
         q = load_queue()
         for it in q["queue"] + q["history"]:
